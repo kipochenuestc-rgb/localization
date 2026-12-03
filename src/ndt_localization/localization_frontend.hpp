@@ -18,6 +18,7 @@
 #include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <string>
+#include <vector>
 
 #include "localization_geometry.hpp"
 
@@ -37,7 +38,7 @@ class LocalizationFrontend : public rclcpp::Node {
   using Synchronizer = message_filters::Synchronizer<SyncPolicy>;
 
   struct PendingScan {
-    std::array<CloudConstPtr, 4> lidars;
+    std::vector<CloudConstPtr> lidars;
     double stamp = 0.0;
     double start_stamp = 0.0;
     double end_stamp = 0.0;
@@ -121,6 +122,7 @@ class LocalizationFrontend : public rclcpp::Node {
   std::deque<PendingScan> pending_scans_;
   std::array<message_filters::Subscriber<Cloud>, 4> lidar_subscribers_;
   std::unique_ptr<Synchronizer> synchronizer_;
+  rclcpp::Subscription<Cloud>::SharedPtr merged_subscriber_;
   bool have_ndt_ = false;
   bool have_ekf_ = false;
   Pose3d latest_ndt_pose_;

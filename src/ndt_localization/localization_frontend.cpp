@@ -143,11 +143,19 @@ void LocalizationFrontend::ConnectLidars() {
       declare_parameter<std::vector<std::string>>(
           "lidar_topics", {"/point_cloud_hasco1", "/point_cloud_hasco2",
                            "/point_cloud_hasco3", "/point_cloud_hasco4"});
-  if (topics.size() != lidar_subscribers_.size()) {
-    throw std::invalid_argument("lidar_topics 必须包含四个话题");
-  }
   auto qos = rclcpp::SensorDataQoS().keep_last(20);
   if (reliable_replay_) qos.reliable();
+  if (topics.size() == 1) {
+    // 合并点云已经同步，直接等待 IMU 覆盖并执行一次坐标变换。
+    merged_subscriber_ = create_subscription<Cloud>(
+        topics.front(), qos, [this](CloudConstPtr cloud) {
+          OnClouds(cloud, nullptr, nullptr, nullptr);
+        });
+    return;
+  }
+  if (topics.size() != lidar_subscribers_.size()) {
+    throw std::invalid_argument("lidar_topics 必须包含一个合并话题或四个独立话题");
+  }
   for (size_t index = 0; index < lidar_subscribers_.size(); ++index) {
     lidar_subscribers_[index].subscribe(this, topics[index],
                                         qos.get_rmw_qos_profile());
@@ -166,7 +174,8 @@ void LocalizationFrontend::OnClouds(const CloudConstPtr& lidar1,
                                     const CloudConstPtr& lidar2,
                                     const CloudConstPtr& lidar3,
                                     const CloudConstPtr& lidar4) {
-  PendingScan scan{{lidar1, lidar2, lidar3, lidar4}};
+  PendingScan scan{{lidar1}};
+  if (lidar2) scan.lidars.insert(scan.lidars.end(), {lidar2, lidar3, lidar4});
   scan.stamp =
       StampSeconds(lidar1->header.stamp.sec, lidar1->header.stamp.nanosec);
   scan.start_stamp = scan.stamp;
