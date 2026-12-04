@@ -160,6 +160,16 @@ void NdtLocalizer::CreatePublishers() {
 
 // 连接 EKF 预测位姿和四雷达融合点云输入。
 void NdtLocalizer::CreateSubscriptions() {
+  search_radius_subscriber_ = create_subscription<std_msgs::msg::String>(
+      "/localization/search_radius", 1, [this](std_msgs::msg::String::ConstSharedPtr message) {
+        double radius=0;
+        std::istringstream input(message->data);
+        if (input>>radius && std::isfinite(radius) && radius>=0 && radius<=50) {
+          const double width=2*std::ceil(radius/initial_search_position_step_m_)+1;
+          if (width*width*std::ceil(360.0/initial_search_yaw_step_deg_)<=50000)
+            initial_search_position_radius_m_=radius;
+        }
+      });
   fusion_health_subscriber_ = create_subscription<std_msgs::msg::String>(
       "/localization/fusion_health", 1, [this](std_msgs::msg::String::ConstSharedPtr message) {
         std::istringstream input(message->data);
@@ -433,6 +443,7 @@ std::string NdtLocalizer::FormatStatus(const Registration& result,
          << ",\"initialized\":" << (initialized_ ? "true" : "false")
          << ",\"confirmation_count\":" << confirmation_count_
          << ",\"confirmation_required\":" << initial_confirmation_scans_
+         << ",\"search_position_radius_m\":" << initial_search_position_radius_m_
          << ",\"rejection_reasons\":" << RejectionReasons(result)
          << ",\"relaxed\":" << (result.relaxed ? "true" : "false")
          << ",\"fitness_limit_m2\":" << (result.relaxed ? relaxed_fitness_limit_ : fitness_limit_)

@@ -163,6 +163,7 @@ class NdtLocalizer : public rclcpp::Node {
   bool fusion_healthy_ = false;
   std::deque<std::pair<double,bool>> fusion_health_history_;
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr fusion_health_subscriber_;
+  rclcpp::Subscription<std_msgs::msg::String>::SharedPtr search_radius_subscriber_;
   int max_iterations_ = 50;
 
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr map_publisher_;
