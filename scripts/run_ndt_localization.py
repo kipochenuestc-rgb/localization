@@ -14,14 +14,14 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--input',type=pathlib.Path,required=True);ap.add_argument('--run',default='ndt_ekf_local');ap.add_argument('--no-gnss',action='store_true');ap.add_argument('--no-rviz',action='store_true');ap.add_argument('--images',action='store_true');ap.add_argument('--exit-after-replay',action='store_true');ap.add_argument('--pace',type=float,default=.5,help='Minimum wall time per scan; waits for NDT if slower');add_initial_pose_argument(ap);args=ap.parse_args()
     if pathlib.Path(args.run).name!=args.run:raise ValueError('run must be a folder name')
     out=ROOT/'runs'/args.run;out.mkdir(exist_ok=False);manifest=json.loads((args.input/'manifest.json').read_text());M=pose_matrix(args.initial_pose);euler=Rotation.from_matrix(M[:3,:3]).as_euler('xyz');params={'/**':{'ros__parameters':{'map_file':manifest['map_file'],'initial_pose':[*M[:3,3].tolist(),*euler.tolist()],'use_sim_time':True}}};(out/'ndt.yaml').write_text(yaml.safe_dump(params))
-    ekf=yaml.safe_load((ROOT/'config/ndt_ekf.yaml').read_text());cfg=ekf['ekf_filter_node']['ros__parameters'];cfg.update({'odom_frame':'localization_odom','world_frame':'localization_odom'})
+    ekf=yaml.safe_load((ROOT/'config/ndt_ekf.yaml').read_text());cfg=ekf['/**/ekf_filter_node']['ros__parameters'];cfg.update({'odom_frame':'localization_odom','world_frame':'localization_odom'})
     if not args.no_gnss:cfg.update({'odom1':'/localization/gnss','odom1_config':[True,True,False,False,False,False,False,False,False,False,False,False,False,False,False],'odom1_queue_size':20,'odom1_pose_rejection_threshold':5.})
     (out/'ekf.yaml').write_text(yaml.safe_dump(ekf));children={};handles=[]
     def launch(name,cmd):
         log=(out/f'{name}.log').open('w');handles.append(log);p=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,start_new_session=True);children[name]=p;return p
     ndt_exe=str(pathlib.Path(os.environ.get('SLAM_NDT_WORKSPACE',str(pathlib.Path.home()/'ndt_ws')))/'install/ndt_localization/lib/ndt_localization/ndt_localizer')
-    launch('ndt',[ndt_exe,'--ros-args','--params-file',str(ROOT/'config/ndt_initial_search.yaml'),'--params-file',str(out/'ndt.yaml')]);launch('ekf',['ros2','run','robot_localization','ekf_node','--ros-args','--params-file',str(out/'ekf.yaml'),'-r','odometry/filtered:=/localization/ekf'])
-    launch('map_odom_tf',['ros2','run','tf2_ros','static_transform_publisher','--x','0','--y','0','--z','0','--roll','0','--pitch','0','--yaw','0','--frame-id','map','--child-frame-id','localization_odom'])
+    launch('ndt',[ndt_exe,'--ros-args','-r','__ns:=/localization','--params-file',str(ROOT/'config/ndt_initial_search.yaml'),'--params-file',str(out/'ndt.yaml')]);launch('ekf',['ros2','run','robot_localization','ekf_node','--ros-args','-r','__ns:=/localization','--params-file',str(out/'ekf.yaml'),'-r','odometry/filtered:=/localization/ekf'])
+    launch('map_odom_tf',['ros2','run','tf2_ros','static_transform_publisher','--x','0','--y','0','--z','0','--roll','0','--pitch','0','--yaw','0','--frame-id','map','--child-frame-id','localization_odom','--ros-args','-r','__ns:=/localization','-r','__node:=map_to_odom'])
     if not args.no_rviz:launch('rviz',['python3','-u',str(ROOT/'scripts/launch_rviz.py'),'--repair','--config',str(ROOT/'config/ndt_localization.rviz')])
     (out/'processes.json').write_text(json.dumps({k:p.pid for k,p in children.items()},indent=2))
     import rclpy
@@ -32,7 +32,7 @@ def main():
     from std_msgs.msg import String
     from rosgraph_msgs.msg import Clock
     from builtin_interfaces.msg import Time
-    rclpy.init();node=rclpy.create_node('ndt_replay_controller');clock_pub=node.create_publisher(Clock,'/clock',100);imu_pub=node.create_publisher(Imu,'/localization/imu',QoSProfile(depth=2000,reliability=ReliabilityPolicy.RELIABLE));cloud_pub=node.create_publisher(PointCloud2,'/localization/input_scan',2);gnss_pub=node.create_publisher(Odometry,'/localization/gnss',20);path_pub=node.create_publisher(Path,'/localization/path',10);gps_path_pub=node.create_publisher(Path,'/localization/gnss_path',10)
+    rclpy.init();node=rclpy.create_node('ndt_replay_controller',namespace='/localization');clock_pub=node.create_publisher(Clock,'/clock',100);imu_pub=node.create_publisher(Imu,'/localization/imu',QoSProfile(depth=2000,reliability=ReliabilityPolicy.RELIABLE));cloud_pub=node.create_publisher(PointCloud2,'/localization/input_scan',2);gnss_pub=node.create_publisher(Odometry,'/localization/gnss',20);path_pub=node.create_publisher(Path,'/localization/path',10);gps_path_pub=node.create_publisher(Path,'/localization/gnss_path',10)
     trajectory=Path();trajectory.header.frame_id='map';gps_path=Path();gps_path.header.frame_id='map';latest=None;ndt_status=[];ekf_rows=[];path_wall=0.;statusfile=(out/'ndt_quality.jsonl').open('w');csvfile=(out/'ekf_trajectory.csv').open('w',newline='');writer=csv.writer(csvfile);writer.writerow(['stamp_s','x','y','z','qx','qy','qz','qw','var_x','var_y','var_z'])
     def stamp(t):
         ns=int(round(t*1e9));return Time(sec=ns//10**9,nanosec=ns%10**9)

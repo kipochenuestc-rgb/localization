@@ -61,18 +61,18 @@ trap 'exit 130' INT TERM
 BIN="$WORKSPACE/install/ndt_localization/lib/ndt_localization"
 start_node static_tf "$(ros2 pkg prefix tf2_ros)/lib/tf2_ros/static_transform_publisher" \
   --x 0 --y 0 --z 0 --roll 0 --pitch 0 --yaw 0 \
-  --frame-id map --child-frame-id localization_odom
-start_node frontend "$BIN/localization_frontend" --ros-args \
+  --frame-id map --child-frame-id localization_odom --ros-args -r __ns:=/localization -r __node:=map_to_odom
+start_node frontend "$BIN/localization_frontend" --ros-args -r __ns:=/localization \
   -p "calibration_dir:=$CALIBRATION" -p "map_run:=$MAP_RUN" \
   -p "gyro_bias_file:=$BIAS" -p use_sim_time:=true -p reliable_replay:=true
-start_node ekf "$(ros2 pkg prefix robot_localization)/lib/robot_localization/ekf_node" --ros-args \
+start_node ekf "$(ros2 pkg prefix robot_localization)/lib/robot_localization/ekf_node" --ros-args -r __ns:=/localization \
   --params-file "$ROOT/config/ndt_ekf.yaml" \
   -r odometry/filtered:=/localization/ekf
-start_node ndt "$BIN/ndt_localizer" --ros-args \
+start_node ndt "$BIN/ndt_localizer" --ros-args -r __ns:=/localization \
   --params-file "$ROOT/config/ndt_initial_search.yaml" \
   -p "map_file:=$MAP_FILE" -p "initial_pose:=$INITIAL_POSE" -p use_sim_time:=true
 if [[ ${SLAM_NO_RVIZ:-0} != 1 ]]; then
-  start_node rviz rviz2 -d "$ROOT/config/ndt_localization.rviz"
+  start_node rviz rviz2 -d "$ROOT/config/ndt_localization.rviz" --ros-args -r __ns:=/localization
 fi
 
 sleep 3
@@ -88,7 +88,7 @@ if [[ -n "$DURATION" ]]; then
   DURATION_ARGS=(--playback-duration "$DURATION")
 fi
 echo "Replaying from $START_OFFSET seconds. Logs: $RUN_DIR"
-ros2 bag play -i "$BAG" mcap --disable-keyboard-controls --delay 2 --start-offset "$START_OFFSET" \
+ros2 bag play -i "$BAG" mcap --remap __ns:=/localization /clock:=/clock --disable-keyboard-controls --delay 2 --start-offset "$START_OFFSET" \
   --qos-profile-overrides-path "$ROOT/config/replay_qos.yaml" --wait-for-all-acked 2000 \
   --rate "${SLAM_BAG_RATE:-0.5}" --clock-topics-all \
   "${DURATION_ARGS[@]}" --topics \
