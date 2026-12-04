@@ -1,13 +1,14 @@
-"""Prepare raw four-LiDAR scans and bias-corrected gyro for map localization (no SLAM poses after initialization)."""
+"""Prepare raw four-LiDAR scans and bias-corrected gyro with an explicit initial prior."""
 import argparse,bisect,json,pathlib
 import numpy as np,yaml
 from scipy.spatial.transform import Rotation,Slerp
-from rgb_core import Poses,cloud_arrays,transform
+from rgb_core import cloud_arrays,transform
+from initial_prior import add_initial_pose_argument, pose_matrix
 from sensor_geometry import load_lidar_transforms
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--bag',type=pathlib.Path,required=True);ap.add_argument('--map-run',type=pathlib.Path,required=True);ap.add_argument('--output',type=pathlib.Path,required=True);ap.add_argument('--start',type=float,default=275);ap.add_argument('--duration',type=float,default=20);args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--bag',type=pathlib.Path,required=True);ap.add_argument('--map-run',type=pathlib.Path,required=True);ap.add_argument('--output',type=pathlib.Path,required=True);ap.add_argument('--start',type=float,default=275);ap.add_argument('--duration',type=float,default=20);add_initial_pose_argument(ap);args=ap.parse_args()
     if args.output.exists():raise FileExistsError(args.output)
     args.output.mkdir(parents=True);(args.output/'scans').mkdir()
     import rosbag2_py
@@ -45,7 +46,7 @@ def main():
         with (args.output/name).open('wb') as f:f.write(f'VERSION .7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\nWIDTH {len(x)}\nHEIGHT 1\nPOINTS {len(x)}\nDATA binary\n'.encode());f.write(x.tobytes())
         frames.append({'stamp_s':stamp,'file':name,'points':len(x)})
     if not frames:raise RuntimeError('No complete scans')
-    initial=Poses(args.map_run/'map/transformations.pcd').at(frames[0]['stamp_s']);np.savez_compressed(args.output/'imu.npz',imu=imu);(args.output/'images.json').write_text(json.dumps(images));(args.output/'gnss.json').write_text(json.dumps(gnss));(args.output/'manifest.json').write_text(json.dumps({'frames':frames,'initial_map_from_reference':initial.tolist(),'map_file':str(args.map_run/'map/SurfMap.pcd'),'map_run':str(args.map_run),'bag':str(args.bag),'bag_start_s':t0,'calibration_dir':str(args.bag.parent/'calibration'),'initialization':'One saved SLAM pose at first scan only: warm-start localization, not global kidnapped-robot localization.','deskew':'Bias-corrected IMU rotation only; no SLAM trajectory or translation used to deskew.','limitations':['Same-data map replay is not independent accuracy.','No translation deskew yet; motion within a scan can contribute residual error.']},indent=2));print('READY',len(frames),'scans',len(imu),'IMUs',flush=True)
+    initial=pose_matrix(args.initial_pose);np.savez_compressed(args.output/'imu.npz',imu=imu);(args.output/'images.json').write_text(json.dumps(images));(args.output/'gnss.json').write_text(json.dumps(gnss));(args.output/'manifest.json').write_text(json.dumps({'frames':frames,'initial_map_from_reference':initial.tolist(),'map_file':str(args.map_run/'map/SurfMap.pcd'),'map_run':str(args.map_run),'bag':str(args.bag),'bag_start_s':t0,'calibration_dir':str(args.bag.parent/'calibration'),'initialization':'Explicit initial position prior with position and yaw search.','deskew':'Bias-corrected IMU rotation only; no SLAM trajectory or translation used to deskew.','limitations':['Same-data map replay is not independent accuracy.','No translation deskew yet; motion within a scan can contribute residual error.']},indent=2));print('READY',len(frames),'scans',len(imu),'IMUs',flush=True)
 
 
 if __name__=='__main__':main()

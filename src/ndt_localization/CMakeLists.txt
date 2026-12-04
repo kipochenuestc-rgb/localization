@@ -28,7 +28,7 @@ ament_target_dependencies(localization_frontend
   geometry_msgs message_filters nav_msgs pcl_conversions rclcpp rmw sensor_msgs)
 target_link_libraries(localization_frontend localization_geometry ${PCL_LIBRARIES})
 
-add_executable(ndt_localizer ndt_localizer.cpp)
+add_executable(ndt_localizer ndt_localizer.cpp ndt_initial_search.cpp)
 target_include_directories(ndt_localizer PRIVATE ${PCL_INCLUDE_DIRS})
 ament_target_dependencies(ndt_localizer nav_msgs pcl_conversions rclcpp sensor_msgs std_msgs)
 target_link_libraries(ndt_localizer localization_geometry ${PCL_LIBRARIES})

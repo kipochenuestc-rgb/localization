@@ -5,21 +5,22 @@ from scipy.spatial.transform import Rotation
 from pcd_io import read_pcd
 from rgb_core import load_rig
 from gnss_core import LocalENU
+from initial_prior import add_initial_pose_argument, pose_matrix
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--input',type=pathlib.Path,required=True);ap.add_argument('--run',default='ndt_ekf_local');ap.add_argument('--no-gnss',action='store_true');ap.add_argument('--no-rviz',action='store_true');ap.add_argument('--images',action='store_true');ap.add_argument('--exit-after-replay',action='store_true');ap.add_argument('--pace',type=float,default=.5,help='Minimum wall time per scan; waits for NDT if slower');args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--input',type=pathlib.Path,required=True);ap.add_argument('--run',default='ndt_ekf_local');ap.add_argument('--no-gnss',action='store_true');ap.add_argument('--no-rviz',action='store_true');ap.add_argument('--images',action='store_true');ap.add_argument('--exit-after-replay',action='store_true');ap.add_argument('--pace',type=float,default=.5,help='Minimum wall time per scan; waits for NDT if slower');add_initial_pose_argument(ap);args=ap.parse_args()
     if pathlib.Path(args.run).name!=args.run:raise ValueError('run must be a folder name')
-    out=ROOT/'runs'/args.run;out.mkdir(exist_ok=False);manifest=json.loads((args.input/'manifest.json').read_text());M=np.array(manifest['initial_map_from_reference']);euler=Rotation.from_matrix(M[:3,:3]).as_euler('xyz');params={'/**':{'ros__parameters':{'map_file':manifest['map_file'],'initial_pose':[*M[:3,3].tolist(),*euler.tolist()],'use_sim_time':True}}};(out/'ndt.yaml').write_text(yaml.safe_dump(params))
+    out=ROOT/'runs'/args.run;out.mkdir(exist_ok=False);manifest=json.loads((args.input/'manifest.json').read_text());M=pose_matrix(args.initial_pose);euler=Rotation.from_matrix(M[:3,:3]).as_euler('xyz');params={'/**':{'ros__parameters':{'map_file':manifest['map_file'],'initial_pose':[*M[:3,3].tolist(),*euler.tolist()],'use_sim_time':True}}};(out/'ndt.yaml').write_text(yaml.safe_dump(params))
     ekf=yaml.safe_load((ROOT/'config/ndt_ekf.yaml').read_text());cfg=ekf['ekf_filter_node']['ros__parameters'];cfg.update({'odom_frame':'localization_odom','world_frame':'localization_odom'})
     if not args.no_gnss:cfg.update({'odom1':'/localization/gnss','odom1_config':[True,True,False,False,False,False,False,False,False,False,False,False,False,False,False],'odom1_queue_size':20,'odom1_pose_rejection_threshold':5.})
     (out/'ekf.yaml').write_text(yaml.safe_dump(ekf));children={};handles=[]
     def launch(name,cmd):
         log=(out/f'{name}.log').open('w');handles.append(log);p=subprocess.Popen(cmd,stdout=log,stderr=subprocess.STDOUT,start_new_session=True);children[name]=p;return p
     ndt_exe=str(pathlib.Path(os.environ.get('SLAM_NDT_WORKSPACE',str(pathlib.Path.home()/'ndt_ws')))/'install/ndt_localization/lib/ndt_localization/ndt_localizer')
-    launch('ndt',[ndt_exe,'--ros-args','--params-file',str(out/'ndt.yaml')]);launch('ekf',['ros2','run','robot_localization','ekf_node','--ros-args','--params-file',str(out/'ekf.yaml'),'-r','odometry/filtered:=/localization/ekf'])
+    launch('ndt',[ndt_exe,'--ros-args','--params-file',str(ROOT/'config/ndt_initial_search.yaml'),'--params-file',str(out/'ndt.yaml')]);launch('ekf',['ros2','run','robot_localization','ekf_node','--ros-args','--params-file',str(out/'ekf.yaml'),'-r','odometry/filtered:=/localization/ekf'])
     launch('map_odom_tf',['ros2','run','tf2_ros','static_transform_publisher','--x','0','--y','0','--z','0','--roll','0','--pitch','0','--yaw','0','--frame-id','map','--child-frame-id','localization_odom'])
     if not args.no_rviz:launch('rviz',['python3','-u',str(ROOT/'scripts/launch_rviz.py'),'--repair','--config',str(ROOT/'config/ndt_localization.rviz')])
     (out/'processes.json').write_text(json.dumps({k:p.pid for k,p in children.items()},indent=2))
@@ -89,7 +90,7 @@ def main():
                 while time.monotonic()<until:rclpy.spin_once(node,timeout_sec=min(.05,until-time.monotonic()))
             csvfile.flush();(out/'status.json').write_text(json.dumps({'state':'replaying','scan':index+1,'total':len(frames),'accepted':sum(s['accepted'] for s in ndt_status),'last':ndt_status[-1]},indent=2))
         for _ in range(20):rclpy.spin_once(node,timeout_sec=.02)
-        report={'state':'complete','scans':len(frames),'accepted':sum(s['accepted'] for s in ndt_status),'rejected':sum(not s['accepted'] for s in ndt_status),'ekf_poses':len(ekf_rows),'gnss':gps_counts,'elapsed_s':time.monotonic()-start,'initialization':manifest['initialization'],'limitations':manifest['limitations']};(out/'status.json').write_text(json.dumps(report,indent=2));print('LOCALIZATION_COMPLETE',json.dumps(report),flush=True)
+        report={'state':'complete','scans':len(frames),'accepted':sum(s['accepted'] for s in ndt_status),'rejected':sum(not s['accepted'] for s in ndt_status),'ekf_poses':len(ekf_rows),'gnss':gps_counts,'elapsed_s':time.monotonic()-start,'initialization':'Explicit initial position prior with position and yaw search.','limitations':manifest['limitations']};(out/'status.json').write_text(json.dumps(report,indent=2));print('LOCALIZATION_COMPLETE',json.dumps(report),flush=True)
         # Keep the map, final trajectory and RViz alive for inspection; no more measurements.
         node.create_timer(1.,lambda:(path_pub.publish(trajectory),gps_path_pub.publish(gps_path)))
         if not args.exit_after_replay:rclpy.spin(node)

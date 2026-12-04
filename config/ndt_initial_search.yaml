@@ -1,0 +1,54 @@
+/**:
+  ros__parameters:
+    # 首次定位成功前，围绕初始位置执行整圈航向搜索。
+    initial_search_enabled: true
+    # 单帧通过只作为候选，连续确认后才允许向 EKF 发布定位测量。
+    initial_confirmation_scans: 3
+    # 超过该时限没有有效配准，撤销已定位状态并重新搜索。
+    localization_timeout_s: 2.0
+    # 仅跟踪阶段且 EKF 与可信 GNSS 一致时允许短时遮挡降级。
+    # 降级配准的均方误差上限（平方米），越大越宽松；严格值为 0.3 m²。
+    tracking_relaxed_fitness_limit_m2: 0.6
+    # 降级配准要求的最小内点比例（0 到 1），严格值为 0.75；低于 0.5 仍拒绝。
+    tracking_relaxed_inlier_limit: 0.5
+    # 降级最长持续时间，单位：秒；必须为有限正数。
+    # 从最近一次严格 NDT 匹配成功开始计时，降级匹配成功不会重新计时。
+    # 超过此时长就停止降级、暂停 EKF 并回到初始化搜索；重新严格匹配成功才重置计时。
+    # 修改配置后重新启动定位节点生效，默认允许短时遮挡 3 秒。
+    tracking_relaxed_max_duration_s: 3.0
+    # EKF 水平与垂直位置标准差上限（米）；超过上限不允许降级。
+    tracking_fusion_max_sigma_m: 1.0
+    # GNSS 与 EKF 水平位置允许的最大差值（米），只使用新鲜固定解。
+    tracking_gnss_max_innovation_m: 2.0
+    # 浮点/其他非固定解：水平测量方差下限（平方米），增大后 EKF 降低 GNSS 权重。
+    gnss_uncertain_variance_floor_m2: 4.0
+    # 恢复固定解需连续满足固定解条件的样本数量；任何一次非固定立即退出固定状态。
+    gnss_fixed_confirmation_samples: 5
+    # 连续确认后，GNSS 方差逐渐从非固定下限降到固定下限所用秒数，避免恢复瞬间硬跳变。
+    gnss_fixed_recovery_ramp_s: 3.0
+    # 稳定固定解的水平测量方差下限（平方米），仍保留驱动报告的更大方差。
+    gnss_fixed_variance_floor_m2: 0.04
+    # GNSS 与当前融合位置水平差超过此值（米）时不直接拉动 EKF；原始 GNSS 仍用于重定位先验。
+    gnss_max_innovation_m: 3.0
+    # 各轴的绝对修正量独立检查（地图坐标系），不再使用三维距离门限。
+    translation_limit_x_m: 2.0
+    translation_limit_y_m: 2.0
+    translation_limit_z_m: 2.0
+    # 初次 GNSS 高程可能与地图存在偏移；仅初始搜索允许更大的 Z 修正。
+    initial_translation_limit_x_m: 2.0
+    initial_translation_limit_y_m: 2.0
+    initial_translation_limit_z_m: 8.0
+    # 候选航向间隔，单位为度，范围为 1 到 180。
+    initial_search_yaw_step_deg: 10.0
+    # 平面候选网格步长和最多执行 NDT 的候选数量。
+    initial_search_position_step_m: 2.0
+    initial_search_max_candidates: 24
+    # 默认位置搜索半径，ADToolBox 根据 GNSS 质量覆盖该值。
+    initial_search_position_radius_m: 2.0
+    initial_search_fixed_radius_m: 1.5
+    initial_search_uncertain_radius_m: 8.0
+    initial_search_manual_radius_m: 2.0
+    # 当前驱动通过 /fix_fixed 的 GBAS 状态表示固定解，其他驱动需按协议配置。
+    initial_search_fixed_status: 2
+    initial_search_fixed_max_variance_m2: 0.25
+    initial_search_trust_fixed_topic: true

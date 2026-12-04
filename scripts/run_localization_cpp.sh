@@ -11,10 +11,11 @@ DURATION=${5:-}
 BIAS=${SLAM_GYRO_BIAS_FILE:-"$ROOT/config/profiles/session_20261124_imu_bias.json"}
 WORKSPACE=${SLAM_NDT_WORKSPACE:-"$HOME/ndt_ws"}
 MAP_FILE="$MAP_RUN/map/SurfMap.pcd"
-POSE_FILE="$MAP_RUN/map/transformations.pcd"
+INITIAL_POSE=${SLAM_INITIAL_POSE:-}
+[[ -n "$INITIAL_POSE" ]] || { echo "请通过 SLAM_INITIAL_POSE 提供定位初值 [x,y,z,roll,pitch,yaw]（地图本地坐标，弧度）" >&2; exit 1; }
 
-if [[ ! -f "$BAG/metadata.yaml" || ! -f "$MAP_FILE" || ! -f "$POSE_FILE" ]]; then
-  echo "Bag, map, or SLAM trajectory file is missing." >&2
+if [[ ! -f "$BAG/metadata.yaml" || ! -f "$MAP_FILE" ]]; then
+  echo "Bag or map file is missing." >&2
   exit 1
 fi
 if [[ ! -f "$WORKSPACE/install/setup.bash" ]]; then
@@ -68,8 +69,8 @@ start_node ekf "$(ros2 pkg prefix robot_localization)/lib/robot_localization/ekf
   --params-file "$ROOT/config/ndt_ekf.yaml" \
   -r odometry/filtered:=/localization/ekf
 start_node ndt "$BIN/ndt_localizer" --ros-args \
-  -p "map_file:=$MAP_FILE" -p "pose_file:=$POSE_FILE" \
-  -p "trajectory_file:=$MAP_RUN/trajectory.csv" -p use_sim_time:=true
+  --params-file "$ROOT/config/ndt_initial_search.yaml" \
+  -p "map_file:=$MAP_FILE" -p "initial_pose:=$INITIAL_POSE" -p use_sim_time:=true
 if [[ ${SLAM_NO_RVIZ:-0} != 1 ]]; then
   start_node rviz rviz2 -d "$ROOT/config/ndt_localization.rviz"
 fi

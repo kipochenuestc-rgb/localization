@@ -8,7 +8,8 @@ from collections import deque
 import numpy as np
 import yaml
 from scipy.spatial.transform import Rotation, Slerp
-from rgb_core import Poses, cloud_arrays, transform
+from rgb_core import cloud_arrays, transform
+from initial_prior import add_initial_pose_argument, pose_matrix
 from sensor_geometry import load_lidar_transforms
 from localization_paths import SLAM_ROOT
 
@@ -21,6 +22,7 @@ def main():
     ap.add_argument('--start-offset', type=float, default=0., help='Seconds from the bag start')
     ap.add_argument('--duration', type=float, help='Optional localization window length in seconds')
     ap.add_argument('--resume', action='store_true')
+    add_initial_pose_argument(ap)
     args = ap.parse_args()
     if args.start_offset < 0 or (args.duration is not None and args.duration <= 0):
         ap.error('start offset must be nonnegative and duration must be positive')
@@ -183,8 +185,8 @@ def main():
             drain()
     drain(final=True)
     if not frames or np.any(np.diff([f['stamp_s'] for f in frames])<=0):raise ValueError('No valid ordered scans')
-    initial=Poses(args.map_run/'map/transformations.pcd').at(frames[0]['stamp_s'])
-    manifest={'frames':frames,'initial_map_from_reference':initial.tolist(),'map_file':str(args.map_run/'map/SurfMap.pcd'),'map_run':str(args.map_run),'bag':str(args.bag),'bag_start_s':t0,'time_window_s':[window_start,window_end],'start_offset_s':args.start_offset,'duration_s':window_end-window_start,'calibration_dir':str(args.bag.parent/'calibration'),'initialization':'First saved SLAM pose in the selected window only; no later SLAM poses used by localization.','deskew':'Bias-corrected gyro rotation only.','limitations':['Same-data map replay is not independent accuracy.','No translation deskew yet; motion within a scan can contribute residual error.'],'skipped_incomplete':skipped}
+    initial=pose_matrix(args.initial_pose)
+    manifest={'frames':frames,'initial_map_from_reference':initial.tolist(),'map_file':str(args.map_run/'map/SurfMap.pcd'),'map_run':str(args.map_run),'bag':str(args.bag),'bag_start_s':t0,'time_window_s':[window_start,window_end],'start_offset_s':args.start_offset,'duration_s':window_end-window_start,'calibration_dir':str(args.bag.parent/'calibration'),'initialization':'Explicit initial position prior with position and yaw search.','deskew':'Bias-corrected gyro rotation only.','limitations':['Same-data map replay is not independent accuracy.','No translation deskew yet; motion within a scan can contribute residual error.'],'skipped_incomplete':skipped}
     (args.output/'manifest.json').write_text(json.dumps(manifest,indent=2))
     (args.output/'status.json').write_text(json.dumps({'phase':'complete','scans':len(frames),'images':len(images),'imu':len(imu),'skipped':skipped}))
     print('FULL_PREP_READY',len(frames),flush=True)
