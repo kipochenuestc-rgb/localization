@@ -144,3 +144,5 @@ reporting to enable relaxation.
 
 
 定位节点统一在 `/localization` 命名空间下运行，包括前端、NDT、EKF、记录器、bag 播放器及 TF 节点。暂停/继续服务路径为 `/localization/rosbag2_player/pause`、`/localization/rosbag2_player/resume`。ROS domain 仍为 86；全局时钟、TF 和原始传感器话题保持原路径。EKF YAML 通过 `/**/ekf_filter_node` 同时匹配根命名空间与定位命名空间。
+
+Automatic GNSS-seeded runs set `initial_search_require_current_prior: true`. Missing scan-time priors cause a `waiting_current_prior` status instead of falling back to the original task origin. Candidate state is retained across retries, while its validity still requires consecutive successful registration. `initial_confirmation_timeout_s` (default 5 seconds) applies during confirmation; normal tracking retains its separate timeout. Manual explicit priors do not require live GNSS.

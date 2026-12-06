@@ -82,8 +82,12 @@ void NdtLocalizer::LoadParameters() {
   local_map_radius_m_ = declare_parameter<double>("local_map_radius_m", 90.0);
   max_iterations_ = declare_parameter<int>("max_iterations", 50);
   initial_search_enabled_ = declare_parameter<bool>("initial_search_enabled", true);
+  require_current_prior_ = declare_parameter<bool>("initial_search_require_current_prior", false);
   initial_confirmation_scans_ = declare_parameter<int>("initial_confirmation_scans", 3);
   localization_timeout_s_ = declare_parameter<double>("localization_timeout_s", 2.0);
+  confirmation_timeout_s_ = declare_parameter<double>("initial_confirmation_timeout_s", 5.0);
+  if (!std::isfinite(confirmation_timeout_s_) || confirmation_timeout_s_<=0)
+    throw std::invalid_argument("候选确认时限必须为有限正数");
   relaxed_fitness_limit_ = declare_parameter<double>("tracking_relaxed_fitness_limit_m2", 0.6);
   relaxed_inlier_limit_ = declare_parameter<double>("tracking_relaxed_inlier_limit", 0.5);
   relaxed_max_duration_s_ = declare_parameter<double>("tracking_relaxed_max_duration_s", 3.0);
@@ -182,7 +186,7 @@ void NdtLocalizer::CreateSubscriptions() {
         else fusion_healthy_ = false;
       });
   prior_subscriber_ = create_subscription<nav_msgs::msg::Odometry>(
-      "/localization/initial_prior", rclcpp::SensorDataQoS(),
+      "/localization/initial_prior", rclcpp::QoS(100).best_effort(),
       [this](nav_msgs::msg::Odometry::ConstSharedPtr prior) {
         if (prior->header.frame_id != "map") return;
         initial_priors_.push_back(*prior);
@@ -227,7 +231,7 @@ void NdtLocalizer::ResetLocalization() {
   confirmation_count_ = 0;
   have_velocity_ = false;
   have_last_gnss_ = false;
-  last_pose_ = InitialPoseMatrix(initial_pose_);
+  // 不再回到任务起点。自动先验模式必须等待与当前扫描匹配的 GNSS。
 }
 
 // 使用有独立位置约束的增量预测，避免配准和融合互相放大漂移。
@@ -238,15 +242,8 @@ Eigen::Matrix4f NdtLocalizer::GuessPose(double stamp) {
   }
   if (!initialized_ && confirmation_count_ == 0) {
     Eigen::Matrix4f guess = last_pose_;
-    // 只使用扫描时刻附近的 GNSS，不能把后到的 GNSS 用于旧扫描。
-    for (auto it = initial_priors_.rbegin(); it != initial_priors_.rend(); ++it) {
-      const double prior_stamp = rclcpp::Time(it->header.stamp).seconds();
-      if (prior_stamp > stamp + 0.05 || std::abs(prior_stamp - stamp) > 1.0) continue;
-      const auto& position = it->pose.pose.position;
-      const Eigen::Vector3f xyz(position.x, position.y, position.z);
-      if (xyz.allFinite()) guess.block<3, 1>(0, 3) = xyz;
-      break;
-    }
+    Eigen::Vector3f position;
+    if (GnssPrior(stamp,&position)) guess.block<3,1>(0,3)=position;
     return guess;
   }
   const double prediction_stamp = prediction_time_.seconds();
@@ -405,6 +402,7 @@ void NdtLocalizer::PublishRegistration(
 // 生成供日志和回放审核使用的单行质量记录。
 std::string NdtLocalizer::RejectionReasons(const Registration& result) const {
   std::vector<std::string> reasons;
+  if (result.waiting_prior) return "[\"waiting_current_prior\"]";
   if (result.confirming) reasons.push_back("awaiting_confirmation");
   const double rotation_limit = rotation_limit_ + (result.search_candidates > 0
       ? initial_search_yaw_step_deg_ * 3.14159265358979323846 / 360.0 : 0.0);
@@ -499,8 +497,17 @@ void NdtLocalizer::OnScan(
     if (stamp-it->first < -0.05 || stamp-it->first > 0.5) continue;
     fusion_ok=it->second;break;
   }
-  if ((initialized_ || confirmation_count_ > 0) && stamp-last_stamp_ > localization_timeout_s_)
+  if ((initialized_ || confirmation_count_ > 0) && stamp-last_stamp_ >
+      (initialized_ ? localization_timeout_s_ : confirmation_timeout_s_))
     ResetLocalization();
+  Eigen::Vector3f current_prior;
+  if (!initialized_ && require_current_prior_ && !GnssPrior(stamp,&current_prior)) {
+    Registration waiting;
+    waiting.pose=last_pose_;
+    waiting.waiting_prior=true;
+    PublishStatus(waiting,stamp);
+    return;
+  }
   const Eigen::Matrix4f guess = GuessPose(stamp);
   UpdateTarget(guess.block<3, 1>(0, 3));
   const Cloud::Ptr source = FilterScan(*message);

@@ -4,6 +4,9 @@
     initial_search_enabled: true
     # 单帧通过只作为候选，连续确认后才允许向 EKF 发布定位测量。
     initial_confirmation_scans: 3
+    # 候选确认阶段允许的扫描间隔（秒），整圈搜索耗时不能直接套用跟踪超时。
+    # 等待当前 GNSS 时不推进确认计数，也不输出有效位姿。
+    initial_confirmation_timeout_s: 5.0
     # 超过该时限没有有效配准，撤销已定位状态并重新搜索。
     localization_timeout_s: 2.0
     # 仅跟踪阶段且 EKF 与可信 GNSS 一致时允许短时遮挡降级。

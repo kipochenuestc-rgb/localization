@@ -42,6 +42,7 @@ class NdtLocalizer : public rclcpp::Node {
     bool accepted = false;
     bool confirming = false;
     bool relaxed = false;
+    bool waiting_prior = false;
     int search_candidates = 0;
     double search_yaw_offset_deg = 0.0;
     int search_seeds = 0;
@@ -151,10 +152,12 @@ class NdtLocalizer : public rclcpp::Node {
   int initial_search_max_candidates_ = 24;
   bool have_velocity_ = false;
   bool seeded_ = false;
+  bool require_current_prior_ = false;
   bool initialized_ = false;
   int confirmation_count_ = 0;
   int initial_confirmation_scans_ = 3;
   double localization_timeout_s_ = 2.0;
+  double confirmation_timeout_s_ = 5.0;
   double relaxed_fitness_limit_ = 0.6;
   double relaxed_inlier_limit_ = 0.5;
   double relaxed_max_duration_s_ = 3.0;
