@@ -1,4 +1,4 @@
-/**/ekf_filter_node:
+/localization/ekf_filter_node:
   ros__parameters:
     base_link_frame: localization_base
     frequency: 50.0
@@ -66,4 +66,4 @@
     sensor_timeout: 0.3
     two_d_mode: false
     use_sim_time: true
-    world_frame: localization_odom
+    world_frame: map

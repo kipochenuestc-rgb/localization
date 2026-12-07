@@ -124,10 +124,11 @@ void LocalizationFrontend::CreateSubscriptions() {
   auto imu_qos = rclcpp::SensorDataQoS().keep_last(512);
   if (reliable_replay_) imu_qos.reliable();
   imu_subscriber_ = create_subscription<sensor_msgs::msg::Imu>(
-      "/imu/data", imu_qos,
+      declare_parameter<std::string>("imu_topic", "/imu/data"), imu_qos,
       std::bind(&LocalizationFrontend::OnImu, this, std::placeholders::_1));
   gnss_subscriber_ = create_subscription<sensor_msgs::msg::NavSatFix>(
-      "/gnss/fix_fixed", rclcpp::SensorDataQoS(),
+      declare_parameter<std::string>("gnss_topic", "/gnss/fix_fixed"),
+      rclcpp::SensorDataQoS(),
       std::bind(&LocalizationFrontend::OnGnss, this, std::placeholders::_1));
   ndt_subscriber_ = create_subscription<nav_msgs::msg::Odometry>(
       "/localization/ndt", 20,
@@ -139,6 +140,7 @@ void LocalizationFrontend::CreateSubscriptions() {
 
 // 连接四路雷达话题并限制同一组扫描的时间差。
 void LocalizationFrontend::ConnectLidars() {
+  if (!declare_parameter<bool>("subscribe_lidars", true)) return;
   const std::vector<std::string> topics =
       declare_parameter<std::vector<std::string>>(
           "lidar_topics", {"/point_cloud_hasco1", "/point_cloud_hasco2",

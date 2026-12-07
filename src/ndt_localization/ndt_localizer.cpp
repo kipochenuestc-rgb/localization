@@ -162,7 +162,7 @@ void NdtLocalizer::CreatePublishers() {
       create_publisher<std_msgs::msg::String>("/localization/ndt_status", 10);
 }
 
-// 连接 EKF 预测位姿和四雷达融合点云输入。
+// 连接 EKF 预测位姿和可配置点云输入。
 void NdtLocalizer::CreateSubscriptions() {
   search_radius_subscriber_ = create_subscription<std_msgs::msg::String>(
       "/localization/search_radius", 1, [this](std_msgs::msg::String::ConstSharedPtr message) {
@@ -195,8 +195,10 @@ void NdtLocalizer::CreateSubscriptions() {
   prediction_subscriber_ = create_subscription<nav_msgs::msg::Odometry>(
       "/localization/ekf", 100,
       std::bind(&NdtLocalizer::OnPrediction, this, std::placeholders::_1));
+  const std::string scan_topic =
+      declare_parameter<std::string>("scan_topic", "/localization/input_scan");
   scan_subscriber_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      "/localization/input_scan", rclcpp::QoS(1).reliable(),
+      scan_topic, rclcpp::SensorDataQoS().keep_last(2),
       std::bind(&NdtLocalizer::OnScan, this, std::placeholders::_1));
 }
 
