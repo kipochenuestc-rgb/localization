@@ -2,7 +2,12 @@
 #define NDT_LOCALIZATION__LOCALIZATION_FRONTEND_HPP_
 
 #include <message_filters/subscriber.h>
+#if __has_include(<message_filters/sync_policies/approximate_epsilon_time.h>)
 #include <message_filters/sync_policies/approximate_epsilon_time.h>
+#define NDT_HAS_EPSILON_SYNC 1
+#else
+#include <message_filters/sync_policies/approximate_time.h>
+#endif
 #include <message_filters/synchronizer.h>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
@@ -33,8 +38,12 @@ class LocalizationFrontend : public rclcpp::Node {
   using Cloud = sensor_msgs::msg::PointCloud2;
   using CloudConstPtr = Cloud::ConstSharedPtr;
   using SyncPolicy =
+#ifdef NDT_HAS_EPSILON_SYNC
       message_filters::sync_policies::ApproximateEpsilonTime<Cloud, Cloud,
                                                              Cloud, Cloud>;
+#else
+      message_filters::sync_policies::ApproximateTime<Cloud, Cloud, Cloud, Cloud>;
+#endif
   using Synchronizer = message_filters::Synchronizer<SyncPolicy>;
 
   struct PendingScan {

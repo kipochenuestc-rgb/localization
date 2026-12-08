@@ -162,10 +162,15 @@ void LocalizationFrontend::ConnectLidars() {
     lidar_subscribers_[index].subscribe(this, topics[index],
                                         qos.get_rmw_qos_profile());
   }
-  synchronizer_ = std::make_unique<Synchronizer>(
-      SyncPolicy(20, rclcpp::Duration::from_seconds(0.02)),
-      lidar_subscribers_[0], lidar_subscribers_[1], lidar_subscribers_[2],
-      lidar_subscribers_[3]);
+  #ifdef NDT_HAS_EPSILON_SYNC
+  SyncPolicy sync_policy(20, rclcpp::Duration::from_seconds(0.02));
+  #else
+  SyncPolicy sync_policy(20);
+  sync_policy.setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.02));
+  #endif
+  synchronizer_ = std::make_unique<Synchronizer>(sync_policy);
+  synchronizer_->connectInput(lidar_subscribers_[0], lidar_subscribers_[1],
+                              lidar_subscribers_[2], lidar_subscribers_[3]);
   synchronizer_->registerCallback(std::bind(
       &LocalizationFrontend::OnClouds, this, std::placeholders::_1,
       std::placeholders::_2, std::placeholders::_3, std::placeholders::_4));
