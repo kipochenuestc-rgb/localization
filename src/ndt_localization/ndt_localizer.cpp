@@ -83,6 +83,9 @@ void NdtLocalizer::LoadParameters() {
   max_iterations_ = declare_parameter<int>("max_iterations", 50);
   initial_search_enabled_ = declare_parameter<bool>("initial_search_enabled", true);
   require_current_prior_ = declare_parameter<bool>("initial_search_require_current_prior", false);
+  initial_prior_time_tolerance_s_ = declare_parameter<double>("initial_prior_time_tolerance_s", 1.0);
+  if (!std::isfinite(initial_prior_time_tolerance_s_) || initial_prior_time_tolerance_s_ <= 0.0)
+    throw std::invalid_argument("GNSS 初值时间匹配窗口必须为有限正数");
   initial_confirmation_scans_ = declare_parameter<int>("initial_confirmation_scans", 3);
   localization_timeout_s_ = declare_parameter<double>("localization_timeout_s", 2.0);
   confirmation_timeout_s_ = declare_parameter<double>("initial_confirmation_timeout_s", 5.0);
@@ -197,8 +200,11 @@ void NdtLocalizer::CreateSubscriptions() {
       std::bind(&NdtLocalizer::OnPrediction, this, std::placeholders::_1));
   const std::string scan_topic =
       declare_parameter<std::string>("scan_topic", "/localization/input_scan");
+  const int queue_depth = declare_parameter<int>("scan_queue_depth", 2);
+  if (queue_depth < 1 || queue_depth > 100)
+    throw std::invalid_argument("scan_queue_depth 必须在 1 到 100 之间");
   scan_subscriber_ = create_subscription<sensor_msgs::msg::PointCloud2>(
-      scan_topic, rclcpp::SensorDataQoS().keep_last(2),
+      scan_topic, rclcpp::SensorDataQoS().keep_last(queue_depth),
       std::bind(&NdtLocalizer::OnScan, this, std::placeholders::_1));
 }
 
@@ -220,7 +226,7 @@ void NdtLocalizer::OnPrediction(
 bool NdtLocalizer::GnssPrior(double stamp, Eigen::Vector3f* position) const {
   for (auto it = initial_priors_.rbegin(); it != initial_priors_.rend(); ++it) {
     const double prior_stamp = rclcpp::Time(it->header.stamp).seconds();
-    if (prior_stamp > stamp + 0.05 || std::abs(prior_stamp - stamp) > 1.0) continue;
+    if (std::abs(prior_stamp - stamp) > initial_prior_time_tolerance_s_) continue;
     const auto& p = it->pose.pose.position;
     *position = Eigen::Vector3f(p.x, p.y, p.z);
     return position->allFinite();

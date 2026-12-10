@@ -3,6 +3,7 @@
 #include <pcl/filters/voxel_grid.h>
 #include <pcl_conversions/pcl_conversions.h>
 #include <rmw/qos_profiles.h>
+#include <yaml-cpp/yaml.h>
 
 #include <algorithm>
 #include <cmath>
@@ -87,8 +88,10 @@ LocalizationFrontend::LocalizationFrontend() : Node("localization_frontend") {
 
 // 读取校准路径、地图对齐和定位门限参数。
 void LocalizationFrontend::LoadParameters() {
-  const std::string calibration =
+  std::string calibration =
       declare_parameter<std::string>("calibration_dir", "");
+  const auto live_tf=declare_parameter<std::string>("bag_tf_file", "");
+  if (!live_tf.empty()) calibration=live_tf;
   const std::string map_run = declare_parameter<std::string>("map_run", "");
   const std::string bias = declare_parameter<std::string>("gyro_bias_file", "");
   if (calibration.empty() || map_run.empty() || bias.empty()) {
@@ -97,6 +100,20 @@ void LocalizationFrontend::LoadParameters() {
   }
   geometry_ = GeometryConfig::Load(calibration, map_run, bias);
   antenna_lever_arm_ = geometry_.AntennaLeverArm();
+  // 实车合并点云和 GNSS 均以实时 TF 为准，不能套用离线相机标定外参。
+  const auto tf_file=live_tf;
+  if (!tf_file.empty()) {
+    const auto tf=YAML::LoadFile(tf_file);
+    for (const auto& row:tf["rows"]) {
+      const auto topic=row["topic"].as<std::string>();
+      if (topic=="/sensing/point_cloud_hasco_4lidars") {
+        for(int r=0;r<4;++r) for(int c=0;c<4;++c)
+          geometry_.reference_from_lidar[0](r,c)=row["pose"][r][c].as<double>();
+      } else if (topic=="/sensing/Data_GPS") {
+        for(int r=0;r<3;++r) antenna_lever_arm_[r]=row["pose"][r][3].as<double>();
+      }
+    }
+  }
   max_point_time_s_ = declare_parameter<double>("max_point_time_s", 0.15);
   max_gnss_innovation_m_ =
       declare_parameter<double>("max_gnss_innovation_m", 3.0);
@@ -145,7 +162,10 @@ void LocalizationFrontend::ConnectLidars() {
       declare_parameter<std::vector<std::string>>(
           "lidar_topics", {"/point_cloud_hasco1", "/point_cloud_hasco2",
                            "/point_cloud_hasco3", "/point_cloud_hasco4"});
-  auto qos = rclcpp::SensorDataQoS().keep_last(20);
+  const int queue_depth = declare_parameter<int>("lidar_queue_depth", 20);
+  if (queue_depth < 1 || queue_depth > 100)
+    throw std::invalid_argument("lidar_queue_depth 必须在 1 到 100 之间");
+  auto qos = rclcpp::SensorDataQoS().keep_last(queue_depth);
   if (reliable_replay_) qos.reliable();
   if (topics.size() == 1) {
     // 合并点云已经同步，直接等待 IMU 覆盖并执行一次坐标变换。
@@ -281,13 +301,15 @@ void LocalizationFrontend::AppendDeskewedCloud(
   const auto& x_field = FindField(message, "x");
   const auto& y_field = FindField(message, "y");
   const auto& z_field = FindField(message, "z");
-  const auto& time_field = FindField(message, "timestamp");
+  const sensor_msgs::msg::PointField* time_field=nullptr;
+  for(const auto& field:message.fields) if(field.name=="timestamp") time_field=&field;
+  // 已合并的实时点云可能不含逐点时间；无时间字段时只应用帧外参。
   const size_t count = static_cast<size_t>(message.width) * message.height;
   for (size_t index = 0; index < count; ++index) {
     const pcl::PointXYZ point(ReadField(message, index, x_field),
                               ReadField(message, index, y_field),
                               ReadField(message, index, z_field));
-    const double relative = ReadField(message, index, time_field) * 1e-6;
+    const double relative = time_field ? ReadField(message, index, *time_field) * 1e-6 : 0.;
     if (IsUsablePoint(point, relative)) {
       const double point_stamp =
           StampSeconds(message.header.stamp.sec, message.header.stamp.nanosec) +

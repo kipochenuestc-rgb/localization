@@ -153,6 +153,7 @@ class NdtLocalizer : public rclcpp::Node {
   bool have_velocity_ = false;
   bool seeded_ = false;
   bool require_current_prior_ = false;
+  double initial_prior_time_tolerance_s_ = 1.0;
   bool initialized_ = false;
   int confirmation_count_ = 0;
   int initial_confirmation_scans_ = 3;

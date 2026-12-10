@@ -160,6 +160,19 @@ GeometryConfig GeometryConfig::Load(
     const std::filesystem::path& calibration_dir,
     const std::filesystem::path& map_run,
     const std::filesystem::path& gyro_bias_file) {
+  if (std::filesystem::is_regular_file(calibration_dir)) {
+    const auto tf=YAML::LoadFile(calibration_dir.string());
+    const auto rows=tf["rows"];
+    if(rows.size()!=3 && rows.size()!=6) throw std::runtime_error("实时 TF 必须包含雷达、IMU 和 GNSS");
+    GeometryConfig config;
+    for(size_t i=0;i<rows.size()-2;++i)
+      config.reference_from_lidar[i]=ReadMatrix4(rows[i]["pose"]);
+    config.base_from_imu=ReadMatrix4(rows[rows.size()-2]["pose"]).block<3,3>(0,0);
+    config.antenna_in_camera0=ReadMatrix4(rows[rows.size()-1]["pose"]).block<3,1>(0,3);
+    LoadGnssGeometry(&config,YAML::Load("{gyro_bias_rad_s: [0, 0, 0]}"),
+        YAML::LoadFile((map_run/"gnss_alignment.json").string()));
+    return config;
+  }
   const YAML::Node mount =
       YAML::LoadFile((calibration_dir / "config/imu_mount.json").string());
   const YAML::Node rig = YAML::LoadFile(

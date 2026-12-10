@@ -26,6 +26,7 @@ struct GeometryConfig {
 
   std::array<Eigen::Matrix4d, 4> reference_from_lidar;
   Eigen::Vector3d gyro_bias = Eigen::Vector3d::Zero();
+  Eigen::Matrix3d base_from_imu = Eigen::Matrix3d::Identity();
   Eigen::Matrix4d reference_from_camera0 = Eigen::Matrix4d::Identity();
   Eigen::Vector3d antenna_in_camera0 = Eigen::Vector3d::Zero();
   Eigen::Vector3d ecef_origin = Eigen::Vector3d::Zero();
