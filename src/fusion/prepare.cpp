@@ -68,7 +68,7 @@ int main(int argc, char **argv) try {
     local["performance_profile"] = mode;
     for (auto group : {"manager", "ekf", "pose_history", "submap"})
         for (auto &[key, v] : world.at(group).items()) {
-            if (key == "enabled")
+            if (key == "enabled" || key == "smooth_lagged_data")
                 require(v.is_boolean(), key);
             else
                 require(v.is_number() && v.get<double>() > 0, key);
@@ -304,6 +304,8 @@ int main(int argc, char **argv) try {
     std::string key = "/localization/ekf_filter_node";
     auto ekf = config(cfg / "fusion_ekf.yaml").at(key).at("ros__parameters");
     ekf.update(world["ekf"]);
+    // ROS 2 的 history_length 参数为 double，兼容配置文件中填写的整秒数。
+    ekf["history_length"] = num(world.at("ekf"), "history_length");
     auto diag = world.at("process_noise_diagonal");
     require(diag.size() == 15, "过程噪声需要15项");
     for (int i = 0; i < 225; i++) {

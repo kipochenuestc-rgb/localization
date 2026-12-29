@@ -252,6 +252,12 @@ class Tracking {
                     logR(joined.linear() * raw.pose.linear().transpose());
                 raw.cov += d * d.transpose();
                 raw.pose = joined;
+                // 过渡中的混合位姿还不是新的推算起点。保留原拟合及累计误差，
+                // 若观测再次迟到，从最近一次输出的变换继续，避免位置回跳。
+                if (fitted) {
+                    link = joined * local->inverse();
+                    return raw;
+                }
             } else {
                 frozen = false;
                 recovery = -1;
@@ -342,7 +348,8 @@ struct Manager {
         bool motion = fresh(t, tr.motionTime(t), "motion_timeout_s");
         localOk = fresh(t, local, "local_timeout_s") && motion;
         double s = sigma(raw.cov);
-        bool ext = tr.fitted && state == "DEAD_RECKONING", rawOk = s > 0 && s <= c("ndt_max_sigma_m");
+        bool ext = tr.fitted && tr.frozen;
+        bool rawOk = s > 0 && s <= c("ndt_max_sigma_m");
         if (s <= 0 || (!rawOk && !ext))
             return lose("position_uncertainty");
         if (ndtTime > t + .05)
@@ -396,7 +403,8 @@ struct Manager {
                 return;
             }
         }
-        if (stamp > anchor) {
+        // 只有完成过渡后才能重新计算推算预算，短暂收到观测不重置里程和时间。
+        if (!ext && stamp > anchor) {
             anchor = stamp;
             distance = std::max(0., t - stamp) * v;
         }

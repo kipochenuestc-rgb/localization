@@ -265,7 +265,10 @@ class Fusion : public RosNode {
         if (m.mode == "laser") {
             if (!l)
                 return lose(t, "local_pose_missing");
-            if (tr.source != "local_delta") {
+            if (tr.source == "rejoining" && tr.fitted) {
+                // 沿用原拟合，下一次恢复从当前变换重新开始平滑过渡。
+                tr.freeze();
+            } else if (tr.source != "local_delta") {
                 V f = tr.fit(t);
                 fits << t - origin << ',' << f.x() << ',' << f.y() << ',' << f.z() << ','
                      << tr.fitReason << ',' << tr.correctionDeg << ',' << tr.offsetM << std::endl;

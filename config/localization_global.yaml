@@ -168,6 +168,10 @@ process_noise_diagonal:
 
 # 全局 robot_localization EKF 参数。离线实验初值需结合车辆数据标定。
 ekf:
+  # 延迟观测到达时回到测量时刻之前的滤波状态，按时间顺序重放后续观测。
+  smooth_lagged_data: true
+  # 回溯缓存时长（秒），应覆盖观测端到端延迟，增大后会占用更多内存。
+  history_length: 1.0
   # 全局 EKF 的目标输出频率（Hz）。实际频率受输入和调度影响。
   frequency: 50.0
   # 未收到新观测时触发纯预测的超时（秒）。此参数不负责判定定位丢失。

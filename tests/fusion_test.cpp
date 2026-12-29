@@ -56,6 +56,19 @@ int main(int argc, char **argv) {
     corrected.translation().y() += 1;
     auto first = resumed.absolute(71.1, p, {corrected, P});
     require(first.pose.isApprox(p) && resumed.source == "rejoining", "恢复首帧连续");
+    auto pending = m;
+    pending.ndtTime = 71.1;
+    pending.ndtPose = corrected;
+    pending.select(71.11, {corrected, P}, 1, resumed, p, {});
+    require(pending.mode == "ndt" && pending.anchor == 11 && pending.distance >= 60,
+            "恢复过渡不能重置推算预算");
+    auto partial = resumed.absolute(71.3, p, {corrected, P});
+    resumed.motion({71.61, V::UnitX(), V::Zero()});
+    require(resumed.scan(71.61, p, P), "过渡期局部扫描");
+    pending.select(71.61, {corrected, P}, 1, resumed, p, {});
+    require(pending.mode == "laser" && resumed.fitted &&
+                resumed.predict(71.61, p)->pose.isApprox(partial.pose),
+            "迟到期间沿用原拟合并保持位置连续");
     auto last = resumed.absolute(73.2, p, {corrected, P});
     require(last.pose.isApprox(corrected) && !resumed.frozen, "恢复过渡完成");
     m.distance = 81;
