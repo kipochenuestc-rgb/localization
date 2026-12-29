@@ -1,0 +1,94 @@
+# 观测掩码依次为 XYZ、横滚俯仰偏航、三轴线速度、三轴角速度、三轴线加速度。
+/localization/ekf_filter_node:
+  ros__parameters:
+    # 车体输出坐标系
+    base_link_frame: localization_base
+    # 基础频率（Hz），由全局档位覆盖
+    frequency: 10.0
+    # 配准地图坐标系
+    map_frame: map
+    # NDT 六自由度观测，启动脚本重映射到审核后的 ndt_fusion
+    odom0: /localization/ndt
+    # 仅选择位置和姿态
+    odom0_config:
+    - true
+    - true
+    - true
+    - true
+    - true
+    - true
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    # 直接使用绝对位姿
+    odom0_differential: false
+    # NDT 消息队列长度
+    odom0_queue_size: 20
+    # 补偿天线杆臂后的 GNSS
+    odom1: /localization/gnss
+    # 只融合水平位置
+    odom1_config:
+    - true
+    - true
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    # 使用绝对坐标
+    odom1_differential: false
+    # GNSS 拒绝门限（标准差倍数），全局配置覆盖
+    odom1_pose_rejection_threshold: 5.0
+    # GNSS 消息队列长度
+    odom1_queue_size: 20
+    # 局部连续里程计坐标系
+    odom_frame: localization_odom
+    # 开启滤波器诊断
+    print_diagnostics: true
+    # TF 由定位管理器统一发布
+    publish_tf: false
+    # 纯预测超时（秒），全局配置覆盖
+    sensor_timeout: 0.3
+    # 局部惯性预测速度
+    twist0: /localization/local_twist
+    # 使用车体 X、Y 线速度和三轴角速度
+    twist0_config:
+    - false
+    - false
+    - false
+    - false
+    - false
+    - false
+    - true
+    - true
+    - false
+    - true
+    - true
+    - true
+    - false
+    - false
+    - false
+    # 速度队列长度
+    twist0_queue_size: 100
+    # 速度拒绝门限（标准差倍数），全局配置覆盖
+    twist0_rejection_threshold: 5.0
+    # 保留三维姿态和高程
+    two_d_mode: false
+    # 使用 Bag 的时钟
+    use_sim_time: true
+    # 在配准地图坐标系输出
+    world_frame: map

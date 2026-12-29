@@ -1,0 +1,98 @@
+--- a/localization_geometry.cpp
++++ b/localization_geometry.cpp
+@@ -163,10 +163 @@
+-  const YAML::Node mount =
+-      YAML::LoadFile((calibration_dir / "config/imu_mount.json").string());
+-  const YAML::Node rig = YAML::LoadFile(
+-      (calibration_dir / "results/rig_cam0_with_lidars_paired_1203.json")
+-          .string());
+-  const YAML::Node antenna =
+-      YAML::LoadFile((calibration_dir / "config/antenna_mount.json").string());
+-  const YAML::Node bias = YAML::LoadFile(gyro_bias_file.string());
+-  const YAML::Node alignment =
+-      YAML::LoadFile((map_run / "gnss_alignment.json").string());
++  const YAML::Node tf = YAML::LoadFile(calibration_dir.string());
+@@ -174,2 +165,11 @@
+-  LoadSensorGeometry(&config, mount, rig, antenna);
+-  LoadGnssGeometry(&config, bias, alignment);
++  const auto rows = tf["rows"];
++  if (rows.size() != 3 && rows.size() != 6) {
++    throw std::runtime_error("TF 必须包含一路合并或四路独立点云、IMU 和 GNSS");
++  }
++  for (size_t i = 0; i < rows.size() - 2; ++i) {
++    config.reference_from_lidar[i] = ReadMatrix4(tf["rows"][i]["pose"]);
++  }
++  config.base_from_imu = ReadMatrix4(rows[rows.size() - 2]["pose"]).block<3, 3>(0, 0);
++  config.antenna_in_camera0 = ReadMatrix4(rows[rows.size() - 1]["pose"]).block<3, 1>(0, 3);
++  LoadGnssGeometry(&config, YAML::Load("{gyro_bias_rad_s: [0, 0, 0]}"),
++                   YAML::LoadFile((map_run / "gnss_alignment.json").string()));
+--- a/localization_frontend.cpp
++++ b/localization_frontend.cpp
+@@ -96,1 +96,1 @@
+-  if (calibration.empty() || map_run.empty() || bias.empty()) {
++  if (live_tf.empty() || map_run.empty()) {
+@@ -202,4 +196,3 @@
+-  const Eigen::Vector3d angular_velocity(
+-      message->angular_velocity.x - geometry_.gyro_bias.x(),
+-      message->angular_velocity.y - geometry_.gyro_bias.y(),
+-      message->angular_velocity.z - geometry_.gyro_bias.z());
++  const Eigen::Vector3d angular_velocity = geometry_.base_from_imu *
++      Eigen::Vector3d(message->angular_velocity.x, message->angular_velocity.y,
++                      message->angular_velocity.z);
+--- a/ndt_localizer.hpp
++++ b/ndt_localizer.hpp
+@@ -134,6 +134,8 @@
+   Eigen::Vector3f velocity_ = Eigen::Vector3f::Zero();
+   Eigen::Vector3f last_gnss_position_ = Eigen::Vector3f::Zero();
+   bool have_last_gnss_ = false;
++  bool predict_turn_ = false;
++  std::deque<std::pair<double, double>> yaw_rates_;
+   rclcpp::Time prediction_time_{0, 0, RCL_ROS_TIME};
+   double last_stamp_ = 0.0;
+   double fitness_limit_ = 0.3;
+--- a/ndt_localizer.cpp
++++ b/ndt_localizer.cpp
+@@ -76,6 +76,7 @@
+     translation_limits_[axis] = static_cast<float>(tracking);
+     initial_translation_limits_[axis] = static_cast<float>(initial);
+   }
++  predict_turn_ = declare_parameter<bool>("predict_turn_from_ekf", false);
+   rotation_limit_ = declare_parameter<double>("rotation_limit_rad", 0.2);
+   map_leaf_size_ = declare_parameter<double>("map_leaf_size_m", 0.4);
+   scan_leaf_size_ = declare_parameter<double>("scan_leaf_size_m", 0.65);
+@@ -223,2 +224,10 @@
+   prediction_time_ = rclcpp::Time(message->header.stamp);
++  if (predict_turn_) {
++    const double rate = message->twist.twist.angular.z;
++    if (std::isfinite(rate) && std::abs(rate) <= 1.6 &&
++        message->twist.covariance[35] >= 0 && message->twist.covariance[35] < 0.04) {
++      yaw_rates_.emplace_back(prediction_time_.seconds(), rate);
++      if (yaw_rates_.size() > 64) yaw_rates_.pop_front();
++    }
++  }
+ }
+@@ -264,6 +273,24 @@
+   if (have_last_gnss_ && GnssPrior(stamp, &gnss)) {
+     guess.block<2, 1>(0, 3) = last_pose_.block<2, 1>(0, 3) +
+         (gnss - last_gnss_position_).head<2>();
++  }
++  // 仅对短时转弯积分车体角速度，不反馈 EKF 位置，也不放宽配准门限。
++  const double dt = stamp - last_stamp_;
++  if (predict_turn_ && initialized_ && dt > 0 && dt <= 0.55) {
++    double sum = 0.0, newest = 0.0;
++    int count = 0;
++    for (const auto& sample : yaw_rates_) {
++      if (sample.first < last_stamp_ || sample.first > stamp) continue;
++      sum += sample.second;
++      newest = sample.first;
++      ++count;
++    }
++    if (count >= 2 && stamp - newest < 0.12) {
++      const float delta = static_cast<float>(dt * sum / count);
++      guess.block<3,3>(0,0) = last_pose_.block<3,3>(0,0) *
++          Eigen::AngleAxisf(delta, Eigen::Vector3f::UnitZ()).toRotationMatrix();
++      return guess;
++    }
+   }
+   // 平移只从已接受的 NDT 估计，防止 EKF 无约束外推反馈到配准初值。
+   // EKF 姿态也必须与上一帧 NDT 一致，且不能使用未来的预测。

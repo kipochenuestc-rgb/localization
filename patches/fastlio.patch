@@ -1,0 +1,382 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,7 +59,6 @@
+ find_package(visualization_msgs REQUIRED)
+ find_package(pcl_ros REQUIRED)
+ find_package(pcl_conversions REQUIRED)
+-find_package(livox_ros_driver2 REQUIRED)
+ find_package(rosidl_default_generators REQUIRED)
+ 
+ set(dependencies
+@@ -73,7 +72,6 @@
+   visualization_msgs
+   pcl_ros
+   pcl_conversions
+-  livox_ros_driver2
+ )
+ 
+ # Thirdparty libraries
+--- a/src/preprocess.h
++++ b/src/preprocess.h
+@@ -2,7 +2,6 @@
+ #include <rclcpp/rclcpp.hpp>
+ #include <pcl_conversions/pcl_conversions.h>
+ #include <sensor_msgs/msg/point_cloud2.hpp>
+-#include <livox_ros_driver2/msg/custom_msg.hpp>
+ 
+ using namespace std;
+ 
+@@ -158,7 +157,6 @@
+   Preprocess();
+   ~Preprocess();
+   
+-  void process(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg, PointCloudXYZI::Ptr &pcl_out);
+   void process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, PointCloudXYZI::Ptr &pcl_out);
+   void set(bool feat_en, int lid_type, double bld, int pfilt_num);
+ 
+@@ -173,7 +171,6 @@
+   // ros::Publisher pub_full, pub_surf, pub_corn;
+ 
+ private:
+-  void avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg);
+   void oust64_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg);
+   void velodyne_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg);
+   void mid360_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg);
+--- a/src/preprocess.cpp
++++ b/src/preprocess.cpp
+@@ -44,12 +44,6 @@
+   point_filter_num = pfilt_num;
+ }
+ 
+-void Preprocess::process(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg, PointCloudXYZI::Ptr& pcl_out)
+-{
+-  avia_handler(msg);
+-  *pcl_out = pl_surf;
+-}
+-
+ void Preprocess::process(const sensor_msgs::msg::PointCloud2::UniquePtr &msg, PointCloudXYZI::Ptr& pcl_out)
+ {
+   switch (time_unit)
+@@ -92,107 +86,6 @@
+   *pcl_out = pl_surf;
+ }
+ 
+-void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr &msg)
+-{
+-  pl_surf.clear();
+-  pl_corn.clear();
+-  pl_full.clear();
+-  double t1 = omp_get_wtime();
+-  int plsize = msg->point_num;
+-  // cout<<"plsie: "<<plsize<<endl;
+-
+-  pl_corn.reserve(plsize);
+-  pl_surf.reserve(plsize);
+-  pl_full.resize(plsize);
+-
+-  for (int i = 0; i < N_SCANS; i++)
+-  {
+-    pl_buff[i].clear();
+-    pl_buff[i].reserve(plsize);
+-  }
+-  uint valid_num = 0;
+-
+-  if (feature_enabled)
+-  {
+-    for (uint i = 1; i < plsize; i++)
+-    {
+-      if ((msg->points[i].line < N_SCANS) &&
+-          ((msg->points[i].tag & 0x30) == 0x10 || (msg->points[i].tag & 0x30) == 0x00))
+-      {
+-        pl_full[i].x = msg->points[i].x;
+-        pl_full[i].y = msg->points[i].y;
+-        pl_full[i].z = msg->points[i].z;
+-        pl_full[i].intensity = msg->points[i].reflectivity;
+-        pl_full[i].curvature =
+-            msg->points[i].offset_time / float(1000000);  // use curvature as time of each laser points
+-
+-        bool is_new = false;
+-        if ((abs(pl_full[i].x - pl_full[i - 1].x) > 1e-7) || (abs(pl_full[i].y - pl_full[i - 1].y) > 1e-7) ||
+-            (abs(pl_full[i].z - pl_full[i - 1].z) > 1e-7))
+-        {
+-          pl_buff[msg->points[i].line].push_back(pl_full[i]);
+-        }
+-      }
+-    }
+-    static int count = 0;
+-    static double time = 0.0;
+-    count++;
+-    double t0 = omp_get_wtime();
+-    for (int j = 0; j < N_SCANS; j++)
+-    {
+-      if (pl_buff[j].size() <= 5)
+-        continue;
+-      pcl::PointCloud<PointType>& pl = pl_buff[j];
+-      plsize = pl.size();
+-      vector<orgtype>& types = typess[j];
+-      types.clear();
+-      types.resize(plsize);
+-      plsize--;
+-      for (uint i = 0; i < plsize; i++)
+-      {
+-        types[i].range = sqrt(pl[i].x * pl[i].x + pl[i].y * pl[i].y);
+-        vx = pl[i].x - pl[i + 1].x;
+-        vy = pl[i].y - pl[i + 1].y;
+-        vz = pl[i].z - pl[i + 1].z;
+-        types[i].dista = sqrt(vx * vx + vy * vy + vz * vz);
+-      }
+-      types[plsize].range = sqrt(pl[plsize].x * pl[plsize].x + pl[plsize].y * pl[plsize].y);
+-      give_feature(pl, types);
+-      // pl_surf += pl;
+-    }
+-    time += omp_get_wtime() - t0;
+-    printf("Feature extraction time: %lf \n", time / count);
+-  }
+-  else
+-  {
+-    for (uint i = 1; i < plsize; i++)
+-    {
+-      if ((msg->points[i].line < N_SCANS) &&
+-          ((msg->points[i].tag & 0x30) == 0x10 || (msg->points[i].tag & 0x30) == 0x00))
+-      {
+-        valid_num++;
+-        if (valid_num % point_filter_num == 0)
+-        {
+-          pl_full[i].x = msg->points[i].x;
+-          pl_full[i].y = msg->points[i].y;
+-          pl_full[i].z = msg->points[i].z;
+-          pl_full[i].intensity = msg->points[i].reflectivity;
+-          pl_full[i].curvature = msg->points[i].offset_time /
+-                                 float(1000000);  // use curvature as time of each laser points, curvature unit: ms
+-
+-          if(((abs(pl_full[i].x - pl_full[i-1].x) > 1e-7)
+-              || (abs(pl_full[i].y - pl_full[i-1].y) > 1e-7)
+-              || (abs(pl_full[i].z - pl_full[i-1].z) > 1e-7))
+-              && (pl_full[i].x * pl_full[i].x + pl_full[i].y * pl_full[i].y + pl_full[i].z * pl_full[i].z > (blind * blind)))
+-          {
+-            pl_surf.push_back(pl_full[i]);
+-          }
+-        }
+-      }
+-    }
+-  }
+-}
+-
+ void Preprocess::oust64_handler(const sensor_msgs::msg::PointCloud2::UniquePtr &msg)
+ {
+   pl_surf.clear();
+--- a/src/IMU_Processing.hpp
++++ b/src/IMU_Processing.hpp
+@@ -19,7 +19,7 @@
+ #include <sensor_msgs/msg/imu.hpp>
+ #include <sensor_msgs/msg/point_cloud2.hpp>
+ #include <geometry_msgs/msg/vector3.hpp>
+-#include "use-ikfom.hpp"
++#include "fastlio_wheel.hpp"
+ 
+ /// *************Preconfiguration
+ 
+@@ -33,6 +33,7 @@
+  public:
+   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+ 
++  double acc_scale() const { return G_m_s2/mean_acc.norm(); }
+   ImuProcess();
+   ~ImuProcess();
+   
+@@ -276,6 +277,7 @@
+     Q.block<3, 3>(6, 6).diagonal() = cov_bias_gyr;
+     Q.block<3, 3>(9, 9).diagonal() = cov_bias_acc;
+     kf_state.predict(dt, Q, in);
++    wheel_lio::update(kf_state, tail_stamp, angvel_avr);
+ 
+     /* save the poses at each IMU measurements */
+     imu_state = kf_state.get_x();
+--- a/src/laserMapping.cpp
++++ b/src/laserMapping.cpp
+@@ -59,7 +59,6 @@
+ #include <tf2_ros/transform_broadcaster.h>
+ #include <geometry_msgs/msg/transform_stamped.hpp>
+ #include <geometry_msgs/msg/vector3.hpp>
+-#include <livox_ros_driver2/msg/custom_msg.hpp>
+ #include "preprocess.h"
+ #include <ikd-Tree/ikd_Tree.h>
+ 
+@@ -280,6 +279,7 @@
+     kdtree_delete_time = omp_get_wtime() - delete_begin;
+ }
+ 
++#include "fastlio_prediction.hpp"
+ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg) 
+ {
+     mtx_buffer.lock();
+@@ -297,7 +297,19 @@
+     }
+ 
+     PointCloudXYZI::Ptr  ptr(new PointCloudXYZI());
+-    p_pre->process(msg, ptr);
++    
++    // Adapter sends sorted, tightly packed x,y,z,relative milliseconds.
++    if (msg->point_step != 16 || msg->data.size() != size_t(msg->width)*16 || msg->width < 150) {
++        mtx_buffer.unlock();
++        return;
++    }
++    ptr->resize(msg->width);
++    for (size_t i=0; i<msg->width; ++i) {
++        float v[4];
++        memcpy(v, msg->data.data()+16*i, 16);
++        auto &p = ptr->points[i];
++        p.x=v[0]; p.y=v[1]; p.z=v[2]; p.curvature=v[3]; p.intensity=0;
++    }
+     lidar_buffer.push_back(ptr);
+     time_buffer.push_back(cur_time);
+     last_timestamp_lidar = cur_time;
+@@ -308,45 +320,6 @@
+ 
+ double timediff_lidar_wrt_imu = 0.0;
+ bool   timediff_set_flg = false;
+-void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg) 
+-{
+-    mtx_buffer.lock();
+-    double cur_time = get_time_sec(msg->header.stamp);
+-    double preprocess_start_time = omp_get_wtime();
+-    scan_count ++;
+-    if (!is_first_lidar && cur_time < last_timestamp_lidar)
+-    {
+-        std::cerr << "lidar loop back, clear buffer" << std::endl;
+-        lidar_buffer.clear();
+-    }
+-    if(is_first_lidar)
+-    {
+-        is_first_lidar = false;
+-    }
+-    last_timestamp_lidar = cur_time;
+-    
+-    if (!time_sync_en && abs(last_timestamp_imu - last_timestamp_lidar) > 10.0 && !imu_buffer.empty() && !lidar_buffer.empty() )
+-    {
+-        printf("IMU and LiDAR not Synced, IMU time: %lf, lidar header time: %lf \n",last_timestamp_imu, last_timestamp_lidar);
+-    }
+-
+-    if (time_sync_en && !timediff_set_flg && abs(last_timestamp_lidar - last_timestamp_imu) > 1 && !imu_buffer.empty())
+-    {
+-        timediff_set_flg = true;
+-        timediff_lidar_wrt_imu = last_timestamp_lidar + 0.1 - last_timestamp_imu;
+-        printf("Self sync IMU and LiDAR, time diff is %.10lf \n", timediff_lidar_wrt_imu);
+-    }
+-
+-    PointCloudXYZI::Ptr  ptr(new PointCloudXYZI());
+-    p_pre->process(msg, ptr);
+-    lidar_buffer.push_back(ptr);
+-    time_buffer.push_back(last_timestamp_lidar);
+-    
+-    s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
+-    mtx_buffer.unlock();
+-    sig_buffer.notify_all();
+-}
+-
+ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
+ {
+     publish_count ++;
+@@ -374,6 +347,7 @@
+     last_timestamp_imu = timestamp;
+ 
+     imu_buffer.push_back(msg);
++    lio_prediction::advance(*msg);
+     mtx_buffer.unlock();
+     sig_buffer.notify_all();
+ }
+@@ -631,7 +605,7 @@
+     odomAftMapped.child_frame_id = "body";
+     odomAftMapped.header.stamp = get_ros_time(lidar_end_time);
+     set_posestamp(odomAftMapped.pose);
+-    pubOdomAftMapped->publish(odomAftMapped);
++    
+     auto P = kf.get_P();
+     for (int i = 0; i < 6; i ++)
+     {
+@@ -644,6 +618,13 @@
+         odomAftMapped.pose.covariance[i*6 + 5] = P(k, 2);
+     }
+ 
++    
++    if (effct_feat_num >= 50 && res_mean_last < 0.20) {
++        odomAftMapped.header.frame_id = "lio_origin";
++        odomAftMapped.child_frame_id = "lio_imu";
++        lio_prediction::correct(state_point,lidar_end_time,p_imu->acc_scale());
++        pubOdomAftMapped->publish(odomAftMapped);
++    }
+     geometry_msgs::msg::TransformStamped trans;
+     trans.header.frame_id = "camera_init";
+     trans.header.stamp = odomAftMapped.header.stamp;
+@@ -655,7 +636,7 @@
+     trans.transform.rotation.x = odomAftMapped.pose.pose.orientation.x;
+     trans.transform.rotation.y = odomAftMapped.pose.pose.orientation.y;
+     trans.transform.rotation.z = odomAftMapped.pose.pose.orientation.z;
+-    tf_br->sendTransform(trans);
++    
+ }
+ 
+ void publish_path(rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath)
+@@ -918,15 +899,23 @@
+             cout << "~~~~"<<ROOT_DIR<<" doesn't exist" << endl;
+ 
+         /*** ROS subscribe initialization ***/
+-        if (p_pre->lidar_type == AVIA)
+-        {
+-            sub_pcl_livox_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(lid_topic, 20, livox_pcl_cbk);
+-        }
+-        else
+-        {
+             sub_pcl_pc_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(lid_topic, rclcpp::SensorDataQoS(), standard_pcl_cbk);
++
++        lio_prediction::setup(*this);
++        if (declare_parameter<bool>("wheel.enabled",false)) {
++            using namespace wheel_lio;
++            auto a=declare_parameter<std::vector<double>>("wheel.axis",{1.,0.,0.});
++            auto l=declare_parameter<std::vector<double>>("wheel.arm",{0.,0.,0.});
++            wheel_lio::axis=Eigen::Map<Eigen::Vector3d>(a.data());
++            wheel_lio::arm=Eigen::Map<Eigen::Vector3d>(l.data());
++            wheel_lio::gate=declare_parameter<double>("wheel.gate",4.);
++            wheel_lio::max_delay=declare_parameter<double>("wheel.max_delay",.08);
++            wheel_lio::floor_sigma=declare_parameter<double>("wheel.sigma",.10);
++            audit.open(declare_parameter<std::string>("wheel.log","/dev/null"));
++            audit << "wheel_s,imu_s,vx,residual,S,accepted\n" << std::unitbuf;
++            sub_wheel_=create_subscription<wheel_lio::Msg>("/localization/wheel_speed",50,wheel_lio::receive);
+         }
+-        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 10, imu_cbk);
++        sub_imu_ = this->create_subscription<sensor_msgs::msg::Imu>(imu_topic, 512, imu_cbk);
+         pubLaserCloudFull_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 20);
+         pubLaserCloudFull_body_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_body", 20);
+         pubLaserCloudEffect_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 20);
+@@ -951,7 +940,7 @@
+     {
+         fout_out.close();
+         fout_pre.close();
+-        fclose(fp);
++        if(fp) fclose(fp);
+     }
+ 
+ private:
+@@ -1135,9 +1124,9 @@
+     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudMap_;
+     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubOdomAftMapped_;
+     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pubPath_;
++    rclcpp::Subscription<wheel_lio::Msg>::SharedPtr sub_wheel_;
+     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu_;
+     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl_pc_;
+-    rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox_;
+ 
+     std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+     rclcpp::TimerBase::SharedPtr timer_;
+@@ -1160,7 +1149,10 @@
+ 
+     signal(SIGINT, SigHandle);
+ 
+-    rclcpp::spin(std::make_shared<LaserMappingNode>());
++    auto node = std::make_shared<LaserMappingNode>();
++    rclcpp::spin(node);
++    lio_prediction::publisher.reset();
++    node.reset();
+ 
+     if (rclcpp::ok())
+         rclcpp::shutdown();

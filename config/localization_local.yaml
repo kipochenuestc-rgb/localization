@@ -1,0 +1,124 @@
+# 离线定位回放配置。修改后启动新任务生效，运行中的任务沿用启动时的参数。
+# 性能档位。standard 保留原设置，arm 使用本文件与全局文件中的 arm_overrides。新任务生效。
+performance_profile: arm
+# HASCO 每隔多少个原始点取一个，保留逐点时间。
+point_stride: 4
+# ARM 低速回放试验参数，保持四路雷达与 IMU 输入频率。
+arm_overrides:
+  # 每八个原始点取一个，减少点云变换和排序开销。
+  point_stride: 8
+  # FAST-LIO2 预处理和配准。
+  fastlio:
+    # 单帧滤波迭代上限。
+    max_iteration: 3
+    # 当前扫描体素边长（米）。
+    filter_size_surf: 0.50
+    # 局部地图体素边长（米）。
+    filter_size_map: 0.50
+
+# 轮速来源。auto 自动识别，"off" 禁用，也可指定 /odom 或 /inspection/chassis/velocity_only。Web 单次选择优先。
+wheel_source: auto
+# 轮速纵向速度标准差下限（m/s）。越大越少依赖轮速，输入端另有 0.10 m/s 下限。
+wheel_sigma: 0.10
+# 轮速创新门限（标准差倍数）。实测与预测之差超过该倍数时跳过本次更新。
+wheel_gate: 4.0
+# 轮速相对 IMU 预测时刻的最大延迟（秒）。超过则丢弃，允许范围为 (0, 0.30]。
+wheel_max_delay: 0.08
+
+# 相邻激光位姿差分。控制低频局部里程计和 /localization/laser_twist，用于质量检查。
+velocity:
+  # 参与差分的两帧最小间隔（秒），过短会放大位姿噪声。
+  min_interval_s: 0.04
+  # 差分速度的最大帧间隔（秒）。超过后停止发布差分速度，连续性合格的局部位姿仍可用。
+  max_interval_s: 0.35
+  # 车体三维线速度模长上限（m/s），超过则拒绝本次差分结果。
+  max_speed_mps: 6.5
+  # 车体三维角速度模长上限（rad/s），超过则拒绝本次差分结果。
+  max_rate_radps: 1.8
+  # 局部位姿的最大帧间隔和相对回放时钟的最大滞后（秒），超时不发布。
+  max_age_s: 0.55
+  # 差分纵向和横向速度的标准差（m/s），平方后写入速度协方差。
+  sigma_mps: 0.16
+  # 差分偏航角速度的标准差（rad/s），平方后写入角速度协方差。
+  sigma_radps: 0.08
+
+# FAST-LIO2 高频外推。全局 EKF 通过 /localization/local_twist 使用这组速度观测。
+motion:
+  # 距最近有效激光校正的最长外推时间（秒）。超时后等待下一次激光校正。
+  horizon_s: 0.55
+  # 相邻预测时刻允许的最大间隔（秒）。IMU 断流超过此值时暂停外推。
+  max_gap_s: 0.05
+  # 高频线速度基础标准差（m/s）。随外推时间增大，接近时限时为基础值的两倍。
+  sigma_mps: 0.16
+  # 高频角速度基础标准差（rad/s）。随外推时间增大，越大则全局 EKF 越少依赖该观测。
+  sigma_radps: 0.01
+
+# FAST-LIO2 节点参数。当前回放使用 HASCO 点云适配器，输入已经转换至 IMU 坐标系。
+fastlio:
+
+  # 传感器话题与时间同步。
+  common:
+    # 适配后的带逐点时间的点云话题。须与适配器的发布话题一致。
+    lid_topic: /localization/lio_points
+    # 默认 IMU 话题。启动脚本会用 Web 任务选择的实际 IMU 话题覆盖。
+    imu_topic: /imu/data
+    # 上游 Livox 自动时间同步开关。当前 HASCO 输入不使用该自动同步流程。
+    time_sync_en: false
+    # 固定时间偏移（秒）。校正后的 IMU 时间等于原始 IMU 时间减去此值。
+    time_offset_lidar_to_imu: 0.0
+
+  # 上游点云预处理兼容参数。当前适配器直接传入已排序的逐点时间。
+  preprocess:
+    # 上游雷达类型编号，2 表示 Velodyne。当前适配器绕过原生解析，修改编号不能切换数据格式。
+    lidar_type: 2
+    # 上游标称扫描频率（Hz）。当前使用逐点时间，不靠此值推算点时间。
+    scan_rate: 10
+  # 上游特征提取开关。当前 HASCO 适配器绕过该步骤。
+  feature_extract_enable: false
+  # 每帧激光匹配的滤波迭代次数上限。增加可能改善收敛，也会增加计算量。
+  max_iteration: 4
+  # 当前扫描降采样体素边长（米）。越小保留的点越多。
+  filter_size_surf: 0.35
+  # 局部地图降采样体素边长（米）。越小地图越密、内存占用越高。
+  filter_size_map: 0.35
+  # 滑动局部地图的立方体边长（米）。与 det_range 共同决定地图移动时机。
+  cube_side_length: 200.0
+  # 上游运行日志开关。当前容器以只读方式挂载构建目录，建议保持关闭。
+  runtime_pos_log_enable: false
+
+  # 激光惯性估计、局部地图与外参。
+  mapping:
+    # 加速度计噪声协方差对角值，按 FAST-LIO2 的加速度单位计，直接写入过程噪声矩阵。
+    acc_cov: 0.1
+    # 陀螺仪噪声协方差对角值，按 FAST-LIO2 的角速度单位计，直接写入过程噪声矩阵。
+    gyr_cov: 0.01
+    # 加速度计零偏随机游走的过程噪声协方差对角值。越大允许零偏变化越快。
+    b_acc_cov: 0.0001
+    # 陀螺仪零偏随机游走的过程噪声协方差对角值。越大允许零偏变化越快。
+    b_gyr_cov: 0.0001
+    # 上游视场角参数（度）。此版本计算辅助角度时上限为 179.9°，不用于裁剪 HASCO 输入。
+    fov_degree: 360.0
+    # 局部地图滑动参考距离（米）。靠近地图边缘时触发移动，不控制适配器的点云截距。
+    det_range: 40.0
+    # 在线估计激光与 IMU 外参。适配器已应用安装外参，保持关闭可避免重复估计。
+    extrinsic_est_en: false
+    # 输入点云原点在 IMU 系下的平移 [X, Y, Z]（米）。已完成坐标转换，保持零向量。
+    extrinsic_T: [0.0, 0.0, 0.0]
+    # 输入点云到 IMU 系的旋转矩阵，按行排列的 9 个无量纲元素。已转换，保持单位阵。
+    extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+  # FAST-LIO2 可选可视化话题。关闭这些话题不影响局部运动估计。
+  publish:
+    # 是否发布累计路径。长时间回放开启后会增加内存和传输开销。
+    path_en: false
+    # 是否发布配准后的世界系点云，同时控制机体系点云的总开关。
+    scan_publish_en: false
+    # 世界系点云发布时，true 使用去畸变的稠密点云，false 使用降采样点云。
+    dense_publish_en: false
+    # 是否额外发布机体系点云，需同时开启 scan_publish_en。
+    scan_bodyframe_pub_en: false
+
+  # FAST-LIO2 原生 PCD 文件导出。
+  pcd_save:
+    # 是否保存点云到 PCD 文件。定位回放默认关闭，开启前需确保保存目录可写。
+    pcd_save_en: false

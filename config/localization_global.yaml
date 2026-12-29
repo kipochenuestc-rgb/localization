@@ -1,0 +1,178 @@
+# 离线定位回放配置。修改后启动新任务生效，运行中的任务沿用启动时的参数。
+
+# ARM 档位覆盖项，开关位于 localization_local.yaml，保留失效与恢复保护参数。
+arm_overrides:
+  # 降低局部子地图构建开销。
+  submap:
+    # 最多保留的历史关键帧数。
+    max_frames: 6
+    # 历史体素边长（米）。
+    voxel_m: 0.40
+    # 最多补入的历史点数量。
+    max_extra_points: 2500
+  # NDT 观测参数。
+  observations:
+    # NDT 源点云二次降采样体素边长（米）。
+    scan_leaf_size_m: 0.85
+  # 全局 EKF 输出设置。
+  ekf:
+    # 全局滤波目标频率（Hz），不降低局部惯性预测频率。
+    frequency: 10.0
+
+# 双失效时使用严格配准历史改善地图方向，位置保持最后可信值。
+pose_history:
+  # 是否启用历史位姿拟合。
+  enabled: true
+  # 仅保留最近多少秒的候选。
+  window_s: 10.0
+  # 鲁棒筛选后至少需要的独立扫描数。
+  min_samples: 5
+  # 最新严格匹配允许的最大年龄（秒）。
+  max_age_s: 3.0
+  # 在最后可信车体原点比较候选位置的偏差上限（米）。
+  inlier_m: 0.6
+  # 候选旋转距中位数的最大夹角（度）。
+  inlier_deg: 2.0
+  # 首次切换时允许修正的最大姿态角（度）。
+  max_correction_deg: 3.0
+
+# FAST-LIO2 局部子地图，仅用于离线 NDT 源点云。
+submap:
+  # 关闭后直接使用原始前端扫描。
+  enabled: true
+  # 历史关键帧最长保留时间（秒）。
+  window_s: 5.0
+  # 两个关键帧最小平移距离（米），与角度条件二选一。
+  distance_m: 0.5
+  # 两个关键帧最小旋转角度（度）。
+  angle_deg: 5.0
+  # 最大缓存关键帧数量。
+  max_frames: 20
+  # 局部系下体素边长（米）。
+  voxel_m: 0.3
+  # 历史体素至少被多少个关键帧观测才纳入子地图。
+  min_hits: 2
+  # 每帧最多补充的历史点数量。
+  max_extra_points: 6000
+  # 局部位姿可对齐时的 NDT 目标频率（Hz）。
+  rate_hz: 5.0
+  # 使用历史点时放大 NDT 测量方差，降低重复信息的权重。
+  variance_scale: 1.5
+
+# 全局定位状态管理。首次初始化和完全丢失后的重定位需要 NDT 确认。
+manager:
+  # NDT 观测有效期（秒）。超过后检查 GNSS 或局部推算，恢复时重新计数。
+  ndt_timeout_s: 0.5
+  # GNSS 观测有效期（秒）。相邻固定解间隔超过此值时重新累计确认帧数。
+  gnss_timeout_s: 1.5
+  # 高频局部运动估计的有效期（秒）。FAST-LIO2 模式检查 local_twist 的时间戳。
+  motion_timeout_s: 0.30
+  # FAST-LIO2 扫描位姿的有效期（秒）。ICP 兼容模式检查差分速度。
+  local_timeout_s: 0.55
+  # GNSS 和高频运动估计可信时，允许局部扫描位姿滞后的总时长（秒），不与 local_timeout_s 相加。
+  gnss_local_grace_s: 1.0
+  # 全局 EKF 输出相对回放时钟的最大滞后（秒）。已启用后超时判为定位丢失。
+  ekf_timeout_s: 0.30
+  # NDT 与预测位置在 X、Y、Z 单轴上的最大允许偏差（米）。任一轴达到门限即不通过。
+  ndt_max_delta_m: 2.0
+  # 跟踪时 NDT 与预测航向的最大允许差（度），按最短角差计算。
+  ndt_max_yaw_deg: 30.0
+  # NDT 中断后额外要求的连续有效匹配帧数（正整数）。初始搜索另用 initial_confirmation_scans。
+  ndt_recovery_samples: 2
+  # NDT 恢复后将观测方差倍率线性降回 1 的时间（秒）。
+  ndt_recovery_ramp_s: 2.0
+  # NDT 恢复首帧的观测方差倍率（至少为 1）。越大，恢复初期的修正越缓和。
+  ndt_recovery_variance_scale: 9.0
+  # 全局 EKF 水平主轴标准差上限（米）。历史拟合推算时单独检查实际输出协方差。
+  ndt_max_sigma_m: 2.0
+  # GNSS 接管所允许的水平标准差上限（米），同时检查 GNSS 测量和 EKF 估计。
+  gnss_max_sigma_m: 1.0
+  # GNSS 和最新 EKF 位姿时间戳的最大绝对差（秒），超出时不融合该次 GNSS 测量。
+  gnss_max_skew_s: 0.30
+  # 失去 NDT 后允许的最大航向标准差（度）。超过后，即使有 GNSS 也停止输出有效位姿。
+  max_yaw_sigma_deg: 25.0
+  # 无可信绝对观测时允许的最大水平主轴标准差（米），超限即停止航位推算。
+  dr_max_sigma_m: 0.5
+  # 无可信绝对观测时的累计路程上限（米）。取水平速率积分与局部三维累计路程的较大值，倒车也累计。
+  dr_max_distance_m: 50.0
+  # 距最近可信绝对观测的推算时间上限（秒）。时间、路程、不确定度任一超限即丢失。
+  dr_max_time_s: 30.0
+  # 以下为低速隧道离线试验值，仅在历史方向拟合成功且局部定位连续时使用。
+  # 拟合方向的系统误差下限（度），与历史残差按方差相加，不按帧数缩减。
+  fitted_angle_floor_deg: 1.0
+  # 延长推算的最大绝对观测年龄（秒），为恢复确认预留时间。
+  fitted_dr_max_time_s: 70.0
+  # 延长推算的累计路程上限（米），按当前低速车辆约 1 m/s 设定。
+  fitted_dr_max_distance_m: 80.0
+  # 延长推算的水平主轴标准差上限（米），超过普通门限仍属于降级输出。
+  fitted_dr_max_sigma_m: 1.5
+  # 以下为 FAST-LIO2 相对位姿推算的离线试验初值，需用独立真值标定。
+  # 连续扫描之间允许的最大三维平移速度（m/s），超出视为局部坐标跳变。
+  max_local_mps: 6.5
+  # 连续扫描之间允许的最大三维角速度（rad/s）。
+  max_local_radps: 1.8
+  # 每行驶一米增加的位置标准差预算（m/m）。
+  drift_m_per_m: 0.01
+  # 随失联时间平方根增长的位置标准差系数（米/√秒）。
+  drift_m_sqrt_s: 0.03
+  # 每行驶一米增加的姿态标准差预算（度/米）。
+  drift_deg_per_m: 0.1
+  # 随失联时间平方根增长的姿态标准差系数（度/√秒）。
+  drift_deg_sqrt_s: 0.3
+  # 恢复绝对观测后，推算位姿向全局 EKF 位姿过渡的时长（秒）。
+  rejoin_s: 2.0
+  # 恢复时两路车体位置允许的最大三维距离（米），超限进入 LOST。
+  rejoin_max_delta_m: 2.0
+  # 恢复时两路车体姿态允许的最大旋转夹角（度），超限进入 LOST。
+  rejoin_max_angle_deg: 25.0
+
+# 覆盖上游 GNSS 质量检查与 NDT 配准参数。按回放传感器时间计时。
+observations:
+  # 确认 GNSS 固定解所需的连续有效帧数。非固定解或超时会清零。
+  gnss_fixed_confirmation_samples: 2
+  # 确认固定解后，水平测量方差下限从非固定值降至固定值的时间（秒）。
+  gnss_fixed_recovery_ramp_s: 3.0
+  # 稳定固定解的水平测量方差下限（m²）。驱动报告值更大时保留较大值。
+  gnss_fixed_variance_floor_m2: 0.04
+  # 未确认固定解的水平测量方差下限（m²）。增大可降低低质量 GNSS 权重。
+  gnss_uncertain_variance_floor_m2: 4.0
+  # GNSS 与 EKF 水平位置差的融合上限（米）。超出时仍可作为重定位先验。
+  gnss_max_innovation_m: 3.0
+  # GNSS 接管和放宽 NDT 匹配所用的水平位置一致性门限（米）。接管期间另补偿观测延迟。
+  tracking_gnss_max_innovation_m: 2.0
+  # 允许放宽 NDT 匹配时，EKF 水平和垂直位置标准差上限（米）。
+  tracking_fusion_max_sigma_m: 1.0
+  # NDT 初始定位需连续通过的扫描帧数。与管理器恢复确认帧数分开设置。
+  initial_confirmation_scans: 3
+  # NDT 节点连续没有有效配准时重新搜索的超时（秒）。不直接决定全局定位是否丢失。
+  localization_timeout_s: 2.0
+  # 从最近一次严格匹配成功起，允许使用放宽后的 NDT 匹配条件的最长时间（秒）。
+  tracking_relaxed_max_duration_s: 3.0
+# 全局 EKF 过程噪声对角线。每项是对应状态的方差增长率，按下列顺序填写 15 个正数。
+process_noise_diagonal:
+  - 0.05  # X 位置（m²/s）
+  - 0.05  # Y 位置（m²/s）
+  - 0.06  # Z 位置（m²/s）
+  - 0.03  # 横滚角（rad²/s）
+  - 0.03  # 俯仰角（rad²/s）
+  - 0.01  # 航向角（rad²/s）
+  - 0.025  # X 线速度（(m/s)²/s）
+  - 0.025  # Y 线速度（(m/s)²/s）
+  - 0.04  # Z 线速度（(m/s)²/s）
+  - 0.01  # 横滚角速度（(rad/s)²/s）
+  - 0.01  # 俯仰角速度（(rad/s)²/s）
+  - 0.02  # 偏航角速度（(rad/s)²/s）
+  - 0.01  # X 线加速度（(m/s²)²/s）
+  - 0.01  # Y 线加速度（(m/s²)²/s）
+  - 0.015  # Z 线加速度（(m/s²)²/s）
+
+# 全局 robot_localization EKF 参数。离线实验初值需结合车辆数据标定。
+ekf:
+  # 全局 EKF 的目标输出频率（Hz）。实际频率受输入和调度影响。
+  frequency: 50.0
+  # 未收到新观测时触发纯预测的超时（秒）。此参数不负责判定定位丢失。
+  sensor_timeout: 0.3
+  # GNSS 位置观测的马氏距离拒绝门限（标准差倍数）。越小越严格。
+  odom1_pose_rejection_threshold: 5.0
+  # 局部速度观测的马氏距离拒绝门限（标准差倍数），同时检查启用的速度分量。
+  twist0_rejection_threshold: 5.0
