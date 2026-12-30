@@ -2,6 +2,8 @@
 
 **[Ubuntu 22.04 / Humble 离线融合定位（C++17）](LOCALIZATION.md)** 使用 FAST-LIO2、可选轮速、NDT、GNSS 和全局 EKF，包含保护与回放验证说明。
 
+[GNSS 和 NDT 同时断流 60 秒的实现记录](docs/outage_design_notes.md) · [回放验收与 ARM 资源对照](docs/outage_evaluation.md)
+
 ## 原有定位流程
 
 定位前端和 NDT 节点使用 C++17。前端同步四路雷达，使用去偏后的 IMU 角速度补偿扫描内旋转。NDT 载入完整的 `SurfMap.pcd`，按当前位置从地图裁取半径 90 m 的局部点云进行配准。C++ `robot_localization` EKF 融合通过质量检查的 NDT 六自由度位姿、IMU 三轴角速度和杆臂补偿后的 GNSS 水平位置。
