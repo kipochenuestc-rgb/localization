@@ -34,7 +34,11 @@ if [[ -s "$out/wheel_topic" ]]; then topics+=("$(cat "$out/wheel_topic")"); fi
 # ARM 档位按发布负载分配 Fast DDS 共享内存，原始 Bag、点云前端和地图发布器沿用 64 MiB。
 small_dds=$FASTRTPS_DEFAULT_PROFILES_FILE
 medium_dds=$FASTRTPS_DEFAULT_PROFILES_FILE
-if [[ ${LIG_FULL_SHM:-0} != 1 ]] && grep -Eq '"performance_profile"[[:space:]]*:[[:space:]]*"arm"' "$out/localization_local.yaml"; then
+local_settings="$out/localization_local.yaml"
+if [[ ${LIG_FULL_SHM:-0} != 1 ]] &&
+    grep -Eq '"performance_profile"[[:space:]]*:[[:space:]]*"arm"' "$local_settings" &&
+    grep -Eq '"scan_publish_en"[[:space:]]*:[[:space:]]*false' "$local_settings" &&
+    grep -Eq '"point_stride"[[:space:]]*:[[:space:]]*8[[:space:]]*[,}]' "$local_settings"; then
     small_dds="$out/dds_small.xml"
     medium_dds="$out/dds_medium.xml"
     sed 's|<segment_size>[0-9]*</segment_size>|<segment_size>4194304</segment_size>|' "$FASTRTPS_DEFAULT_PROFILES_FILE" > "$small_dds"
