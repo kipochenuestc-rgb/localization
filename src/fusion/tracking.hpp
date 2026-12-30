@@ -191,20 +191,23 @@ class Tracking {
     std::optional<T> integrate(const Scan &start, double t) const {
         double cur = start.t;
         T p = start.pose;
-        const Motion *last = nullptr;
-        for (auto &m : motions) {
+        const double timeout = c("motion_timeout_s");
+        // 仅积分扫描时刻以后的样本，保留其前一帧为末段零阶保持提供速度。
+        auto it = std::upper_bound(motions.begin(), motions.end(), cur,
+                                   [](double stamp, const Motion &m) { return stamp < m.t; });
+        const Motion *last = it == motions.begin() ? nullptr : &*std::prev(it);
+        for (; it != motions.end(); ++it) {
+            const auto &m = *it;
             if (m.t > t)
                 break;
             last = &m;
-            if (m.t <= cur)
-                continue;
-            if (m.t - cur > c("motion_timeout_s"))
+            if (m.t - cur > timeout)
                 return {};
             advance(p, m, m.t - cur);
             cur = m.t;
         }
         if (cur < t) {
-            if (!last || t - last->t > c("motion_timeout_s"))
+            if (!last || t - last->t > timeout)
                 return {};
             advance(p, *last, t - cur);
         }

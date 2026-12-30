@@ -96,7 +96,7 @@ class Fusion : public RosNode {
     void lose(double t, std::string why) {
         m.lose(why);
         tr.clear();
-        sm.history.clear();
+        sm.clear();
         filter.stop();
         report(t);
         snapshot("pose_covariance.json",
@@ -346,7 +346,7 @@ class Fusion : public RosNode {
                 int e = tr.epoch;
                 T a = get(p);
                 if (!tr.scan(t, a, covariance(p)) && e != tr.epoch) {
-                    sm.history.clear();
+                    sm.clear();
                     if (filter.active())
                         lose(t, "local_discontinuity");
                 } else if (!filter.active())

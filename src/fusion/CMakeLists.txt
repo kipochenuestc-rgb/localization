@@ -33,6 +33,9 @@ target_link_libraries(dr_windows Eigen3::Eigen yaml-cpp nlohmann_json::nlohmann_
 fusion_app(fusion_test ../../tests/fusion_test.cpp)
 add_test(NAME tracking COMMAND fusion_test ${CMAKE_CURRENT_SOURCE_DIR}/../../config/localization_global.yaml)
 
+fusion_app(submap_test ../../tests/submap_test.cpp)
+add_test(NAME submap COMMAND submap_test)
+
 fusion_app(timeline_node timeline_node.cpp)
 target_link_libraries(timeline_node spdlog::spdlog)
 

@@ -7,24 +7,51 @@ struct Submap {
     struct Frame {
         double t;
         T pose;
-        std::map<Key, V> points;
+        std::vector<Key> keys;
+    };
+    struct Cell {
+        V latest = V::Zero();
+        size_t count = 0;
+        double seen = -1;
     };
     J cfg;
     std::deque<Frame> history;
+    // FIFO 删除最旧帧，剩余体素的最新代表点始终有效。按 Key 顺序输出，保留原采样序列。
+    std::map<Key, Cell> cells;
+    void expire() {
+        for (const auto &k : history.front().keys) {
+            auto it = cells.find(k);
+            if (--it->second.count == 0)
+                cells.erase(it);
+        }
+        history.pop_front();
+    }
+    void clear() {
+        history.clear();
+        cells.clear();
+    }
     double last = -1;
     double c(const char *k) { return num(cfg, k); }
     std::optional<Cloud> build(const Cloud &scan, double t, const std::optional<T> &local) {
         if (!local || !layout(scan, false)) {
-            history.clear();
+            clear();
             return scan;
         }
         if (t - last < 1 / c("rate_hz") - .001)
             return {};
         last = t;
         while (!history.empty() && t - history.front().t > c("window_s"))
-            history.pop_front();
+            expire();
+        const bool keyframe = history.empty() ||
+            (local->translation() - history.back().pose.translation()).norm() >= c("distance_m") ||
+            logR(local->linear() * history.back().pose.linear().transpose()).norm() >=
+                rad * c("angle_deg");
         Frame current{t, *local, {}};
+        if (keyframe)
+            current.keys.reserve(scan.width);
+        const size_t maxExtra = cfg.at("max_extra_points");
         std::vector<std::array<float, 4>> pts;
+        pts.reserve(scan.width + std::min(maxExtra, cells.size()));
         auto add = [&](const V &p) { pts.push_back({float(p.x()), float(p.y()), float(p.z()), 0}); };
         double size = c("voxel_m");
         for (size_t i = 0; i < scan.width; i++) {
@@ -36,32 +63,34 @@ struct Submap {
             Key k;
             for (int j = 0; j < 3; j++)
                 k[j] = int(floor(a[j] / size));
-            current.points.emplace(k, a);
+            // 非关键帧只标记本帧遮住的体素，不写入持久历史。
+            if (!keyframe) {
+                auto it = cells.find(k);
+                if (it != cells.end())
+                    it->second.seen = t;
+                continue;
+            }
+            auto &cell = cells[k];
+            if (cell.seen == t)
+                continue;
+            cell.seen = t;
+            cell.latest = a;
+            ++cell.count;
+            current.keys.push_back(k);
         }
-        std::map<Key, std::pair<int, V>> hits;
-        for (auto &frame : history)
-            for (auto &[k, p] : frame.points)
-                if (!current.points.count(k)) {
-                    auto &v = hits[k];
-                    v.first++;
-                    v.second = p;
-                }
-        std::vector<V> extra;
-        T inv = local->inverse();
-        int minHits = cfg.at("min_hits");
-        for (auto &[k, v] : hits)
-            if (v.first >= minHits)
-                extra.push_back(inv * v.second);
-        size_t n = std::min(extra.size(), cfg.at("max_extra_points").get<size_t>());
+        std::vector<const V *> extra;
+        const size_t minHits = cfg.at("min_hits");
+        for (const auto &[k, cell] : cells)
+            if (cell.seen != t && cell.count >= minHits)
+                extra.push_back(&cell.latest);
+        const T inv = local->inverse();
+        const size_t n = std::min(extra.size(), maxExtra);
         for (size_t i = 0; i < n; i++)
-            add(extra[i * extra.size() / n]);
-        if (history.empty() ||
-            (local->translation() - history.back().pose.translation()).norm() >= c("distance_m") ||
-            logR(local->linear() * history.back().pose.linear().transpose()).norm() >=
-                rad * c("angle_deg"))
+            add(inv * *extra[i * extra.size() / n]);
+        if (keyframe)
             history.push_back(std::move(current));
-        while (history.size() > c("max_frames"))
-            history.pop_front();
+        while (history.size() > cfg.at("max_frames").get<size_t>())
+            expire();
         return packed(scan.header, pts, false);
     }
 };

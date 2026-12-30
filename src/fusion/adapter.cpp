@@ -27,6 +27,7 @@ class Adapter : public RosNode {
         auto &part = groups[key][i];
         part.h = m.header;
         part.points.clear();
+        part.points.reserve(m.width / stride + 1);
         for (size_t k = 0; k < m.width; k += stride) {
             auto p = point(m, k);
             uint32_t us;
@@ -48,6 +49,10 @@ class Adapter : public RosNode {
                 h = a.h;
         h.frame_id = rig["rows"][count]["frame"].get<std::string>();
         std::vector<std::array<float, 4>> data;
+        size_t total = 0;
+        for (const auto &entry : g)
+            total += entry.second.points.size();
+        data.reserve(total);
         for (auto &[j, a] : g) {
             double dt = (rclcpp::Time(a.h.stamp) - rclcpp::Time(h.stamp)).nanoseconds() * 1e-6;
             for (auto v : a.points) {
