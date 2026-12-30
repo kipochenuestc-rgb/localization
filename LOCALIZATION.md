@@ -46,6 +46,10 @@ NDT 消息使用扫描时间戳。点云同步、配准和排队期间，局部�
 
 [全局配置](config/localization_global.yaml) 中的 `ekf.smooth_lagged_data` 默认开启。robot_localization 收到迟到的观测时，先恢复到该观测之前的历史状态，插入观测，再按时间顺序重放后续测量。`ekf.history_length` 默认为 1.0 秒，表示保留的历史长度，不要求等满 1 秒才能输出。该设置适用于全局 EKF 的输入，保留原有观测时间戳、输出频率和失效门限。它不负责补齐中断的观测。
 
+ARM 档位的全局 EKF 运行在 10 Hz。`arm_overrides.ekf.sensor_timeout` 为 0.10 秒。没有新的测量可融合时，EKF 可用运动模型预测并传播协方差。`manager.ekf_timeout_s` 仍为 0.30 秒，用于检查滤波结果时间戳是否已过期。原来两个值均为 0.30 秒，短时缺测时管理器可能在下一次 EKF 定时回调前先判超时。提前预测不会更新 NDT、GNSS、激光或局部运动观测的时间戳。局部推算仍有独立的运动、里程、时限和不确定度保护。standard 档位的配置未改。
+
+回放恢复时分别看三个信号。`accuracy.csv` 报告官方的协方差诊断。`global_states.jsonl` 中 `pose_source=ekf` 且 `ndt_ok=true` 代表已切回 NDT 和全局 EKF。`state=NORMAL` 还要求 GNSS 和局部运动均合格等条件。低频固定解间隔超过 `gnss_takeover_age_s` 时可见 `DEGRADED`，此时仍可能正常发布经过 NDT 校正的位姿。用 `bash tests/check_geometry.sh 回放目录 geometry` 核对注入区间的观测来源、恢复时间和末帧状态。
+
 历史窗口应覆盖测量时间到滤波处理时间的差值，不能只看 NDT 的计算耗时。历史不足时无法保证回溯成功。可在回放容器内使用与节点相同的 ROS 环境检查这两个参数，并查看任务目录中的 `global.yaml`、`ekf.log` 和 `pose_history.csv`。修改配置需新建回放任务。
 
 四雷达前端按每帧实际有效的最大逐点时间偏移等待 IMU 覆盖，保留 0.15 秒的异常点过滤上限。无逐点时间的合并云按消息时间处理。Humble 的 ApproximateTime 使用 `localization_local.yaml` 中的 `lidar_min_interval_s` 作为每个雷达相邻两帧的最小间隔下界，帮助同步器在已知没有更近的组合时提前发出。当前 0.04 秒仅适用于本组 10 Hz 雷达。其他设备无法确认此下界时应配置为 0。组内时间偏差上限仍为 20 毫秒，NDT 有效期仍为 0.5 秒。
