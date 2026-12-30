@@ -43,7 +43,8 @@ class Tracking {
                                   t >= wheelTime - .05);
     }
     std::optional<T> previous;
-    double anchorTime = -1, recovery = -1;
+    double anchorTime = -1, recovery = -1, absoluteTime = -1;
+    double geometryTime = -1;
     Estimate anchor{T::Identity(), P6::Zero()};
     std::optional<P6> anchorLocalCov;
     bool pendingAnchor = false;
@@ -81,7 +82,7 @@ class Tracking {
     }
     bool wheelStale(double t) const { return !wheelPresent(t); }
     void clear() {
-        anchorTime = recovery = -1;
+        anchorTime = recovery = absoluteTime = geometryTime = -1;
         fitted = frozen = false;
         distance = driftDistance = 0;
         still.reset();
@@ -394,7 +395,7 @@ class Tracking {
             P6 start = *anchorLocalCov;
             // 拟合得到的是 map←odom 旋转。该旋转直接作用于两端位置差，
             // 起点姿态已在拟合时消去，额外传播一次会重复引入姿态杠杆。
-            if (fitted) {
+            if (fitted && geometryTime < 0) {
                 start.bottomRows<3>().setZero();
                 start.rightCols<3>().setZero();
             }
@@ -419,6 +420,31 @@ class Tracking {
     }
 
   public:
+    double geometryStamp() const { return geometryTime; }
+    // 只接受已有扫描包围的历史时刻。局部增量从新观测时刻重算，总里程、双断流年龄不清零。
+    bool geometryReady(double t) const {
+        return frozen && fitted && recovery<0 && source=="local_delta" && t>anchorTime &&
+               !scans.empty() && t<=scans.back().t;
+    }
+    bool correctGeometry(double t, const T &local, const Estimate &posterior, double now) {
+        if (!geometryReady(t) || now<t || now-t>c("local_timeout_s") || !previous ||
+            !posterior.pose.matrix().allFinite() || !valid(posterior.cov) ||
+            posterior.cov.diagonal().minCoeff()<=0)
+            return false;
+        const auto localP=localCovariance(t,local);
+        if (!localP || !valid(*localP)) return false;
+        anchorTime = geometryTime = t;
+        anchor=posterior;
+        anchorLocalPosition=local.translation();
+        anchorLocalCov=*localP;
+        pendingAnchor=false;
+        link=frozenLink=posterior.pose*local.inverse();
+        // 重新计入扫描到输出时刻的路程，包括轮速过期时的额外漂移。
+        driftDistance=(previous->translation()-local.translation()).norm() *
+                      (wheelPresent(now)?1.:c("no_wheel_drift_scale"));
+        still.seconds=0;
+        return true;
+    }
     void freeze() {
         frozen = true;
         frozenLink = link;
@@ -430,7 +456,7 @@ class Tracking {
         if (!local) {
             if (frozen)
                 throw std::domain_error("local_pose_missing");
-            anchorTime = -1;
+            anchorTime = absoluteTime = geometryTime = -1;
             anchorLocalCov.reset();
             return raw;
         }
@@ -445,7 +471,7 @@ class Tracking {
                 if (!dr || !valid(dr->cov))
                     throw std::domain_error("invalid_dr_covariance");
                 if (sigma(raw.cov) > std::max(c("initial_max_sigma_m"), sigma(dr->cov))) {
-                    if (t-anchorTime > c(fitted ? "fitted_dr_max_time_s" : "dr_max_time_s") ||
+                    if (t-absoluteTime > c(fitted ? "fitted_dr_max_time_s" : "dr_max_time_s") ||
                         distance > c(fitted ? "fitted_dr_max_distance_m" : "dr_max_distance_m") ||
                         sigma(dr->cov) > c(fitted ? "fitted_dr_max_sigma_m" : "dr_max_sigma_m") ||
                         dr->cov(5,5) > pow(rad * c("max_yaw_sigma_deg"),2))
@@ -482,7 +508,8 @@ class Tracking {
             }
         }
         fitted = false;
-        anchorTime = t;
+        anchorTime = absoluteTime = t;
+        geometryTime = -1;
         still.seconds = 0;
         anchorLocalCov = localCovariance(t, *local);
         pendingAnchor = !scans.empty() && scans.back().t < t;

@@ -175,6 +175,23 @@ int main(int argc, char **argv) {
     require(a && result && valid(a->cov) && fabs(terms.residual(0,0)-drift)<1.e-8 &&
                 a->cov(1,1)>=drift+terms.global(1,1) && terms.global(1,1)>.04,
             "保留漂移预算及全局锚点的航向杠杆");
+    // 局部地图观测只校正传播起点，不改变断流计时、总距离及硬保护。
+    auto aided = tr;
+    const double travelled = aided.distance;
+    require(!aided.correctGeometry(71.2,p,{p,P},71.1),"禁止未来几何观测");
+    require(!aided.correctGeometry(70.3,*aided.at(70.3),{p,P},71.1),"拒绝过期地图匹配");
+    const auto scanPose=aided.at(71.);
+    require(scanPose && aided.correctGeometry(71.,*scanPose,{*scanPose,P},71.1),
+            "扫描时刻更新地图锚点");
+    require(aided.frozen && aided.geometryStamp()==71. && aided.distance==travelled &&
+            aided.predict(71.1,p)->pose.isApprox(p) && !aided.geometryReady(71.),
+            "保持实际里程，禁止重复更新");
+    auto held=m;
+    held.anchor=0;
+    held.select(71.11,{p,P},1,aided,p,{});
+    require(held.reason=="dr_time","几何辅助不延长推算时限");
+    aided.clear();
+    require(aided.geometryStamp()<0 && !aided.geometryReady(71.),"重置清除几何状态");
     auto expired = m;
     expired.anchor = 0;
     expired.select(71.11, {p, P}, 1, tr, p, {});

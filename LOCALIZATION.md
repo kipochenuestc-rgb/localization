@@ -18,6 +18,10 @@ flowchart TD
     F -->|input_scan| H
     H -->|submap_scan| N[NDT]
     D[固定地图 SurfMap.pcd] --> N
+    D --> Patches[启动时提取地图平面块]
+    Patches --> Aid[低频点到平面观测]
+    F -->|input_scan| Aid
+    Aid -->|连续确认后校正推算锚点| M
     G[GNSS] --> S[杆臂补偿、固定解确认与创新检查]
     S -->|自动搜索先验| N
     N -->|ndt + ndt_status| Q[时间配对和恢复检查]
@@ -60,7 +64,18 @@ NDT 消息使用扫描时间戳。点云同步、配准和排队期间，局部�
 
 回放目录的 `dr_covariance.csv` 仅记录正式推算帧。`anchor_var_m2`、`local_var_m2` 分别是传播后的锚点和局部增量水平主轴方差；`combined_var_m2` 是合并矩阵的水平主轴方差，不能由前两列直接相加。`residual_var_m2` 是额外位置漂移，`total_var_m2` 是最终水平主轴方差，`yaw_var_rad2` 是航向方差。横向 3σ 由官方监控单独计算。
 
-NDT 不可用时，GNSS 观测必须满足 `gnss_takeover_age_s`（默认 0.35 秒）才能接管。`gnss_timeout_s` 仍用于固定解连续性检查。双断流期间只用局部推算，不进行第二次全局地图配准。
+NDT 不可用时，GNSS 观测必须满足 `gnss_takeover_age_s`（默认 0.35 秒）才能接管。`gnss_timeout_s` 仍用于固定解连续性检查。本实验分支默认开启地图平面辅助。设置 `map_geometry.enabled: false` 或在单次 `request.json` 中加入 `"map_geometry": false` 可切回纯推算。早期纯推算数据的复现需要关闭此选项。
+
+### GNSS 和 NDT 同时不可用时的地图辅助
+
+沿用同一份 `map/SurfMap.pcd`，只支持本工程的小端 binary XYZI 布局。启动脚本用 `LIG_GEOMETRY_MAP` 传入与 NDT 一致的文件。融合管理器流式读取，按 0.8 米体素累计一阶和二阶矩，提取薄且有足够面积的平面，释放临时统计。索引加载失败时打印警告并使用局部推算。此路径在进程内运行，不增加常驻节点。
+
+1. 在严格历史拟合成功、局部推算有效、未进入恢复过渡时，以最多 3 Hz 从 `input_scan` 均匀抽取最多 6000 个点。匹配输入来自 IMU 旋转去畸变后的前端扫描。不会读取 NDT 的候选点云、配准结果或断流期间的 GNSS。使用扫描时间戳，在局部里程计两帧间插值。传感器原始扫描内的平移畸变仍可能引入误差。
+2. 每点只查其所在的地图体素。将同一体素内的点合并为一票，用点到平面的残差与小角度雅可比做一次加权六自由度解算。地面和不同方向的立面共同提供约束。残差过大、立面不足、退化、位置或角度不确定度过大时拒绝。仅有平行墙和地面时可能沿道路方向不可观，此时不能把它当成全位姿观测。
+3. 连续两个合格位姿用局部运动对齐后一致才更新。FAST-LIO2 与地图匹配共用雷达，按等权协方差交集融合。令先验和观测协方差为 P、R，新协方差为 `(0.5 P⁻¹ + 0.5 R⁻¹)⁻¹`。R 包含几何矩阵、单块噪声和整图系统误差。模型参数仍需用独立真值标定。
+4. 在扫描时刻校正 `map ← localization_odom`，用局部增量传播到输出时刻，并重新计入两端协方差。只从新观测起计算后续增量漂移。全程保留距最近 GNSS/NDT 的时间、总里程和丢失保护，不重置全局 EKF 或 FAST-LIO2。观测不再合格时继续从最近校正位置推算，超过保护范围即停发。
+
+输出保持 `DEAD_RECKONING` 降级标记和 `laser_fallback` 通道。查看 `global_states.jsonl` 中的 `geometry_enabled`、`geometry_age_s`、`motion_age_s` 与 `reason`。地图观测新鲜时原因为 `map_geometry`，过期后为 `local_delta_after_geometry`。始终未获得几何校正时年龄为 null。每次尝试的平面数量、拒绝原因、点面残差、融合前的修正量、测量水平主轴标准差和匹配耗时在 `geometry.csv`。前端扫描失效或地图没有可用特征时，不能保证通过一分钟精度验收。详见[回放对照](docs/outage_evaluation.md)。
 
 ### 低速外推和轮速
 
@@ -84,7 +99,10 @@ flowchart TD
     N -->|否| G{GNSS 与局部运动可信}
     G -->|是| Sat[gnss_fallback]
     G -->|否| Budget{局部连续且误差、时间、距离均合格}
-    Budget -->|是| DR[laser_fallback]
+    Budget -->|是| Usable{地图几何观测通过连续确认}
+    Usable -->|是| Correct[更新地图到局部坐标变换]
+    Correct --> DR[laser_fallback]
+    Usable -->|否| DR
     Budget -->|否| Lost
     Lost --> Start
 ```

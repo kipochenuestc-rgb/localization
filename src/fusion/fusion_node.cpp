@@ -1,4 +1,5 @@
 #include "filter.hpp"
+#include "geometry_aid.hpp"
 #include "autoware_output.hpp"
 #include "gnss.hpp"
 #include "submap.hpp"
@@ -33,6 +34,7 @@ class Fusion : public RosNode {
     AutowareOutput aw{*this};
     Manager m{world};
     Tracking tr{world};
+    GeometryAid geometry{*this};
     Satellite gps{*this, m, proj};
     Filter filter{*this};
     Submap sm{world.at("submap")};
@@ -69,13 +71,15 @@ class Fusion : public RosNode {
     rclcpp::TimerBase::SharedPtr timer;
     bool offline(double t) { return t - origin >= cut && t - origin < cut + duration; }
     void report(double t) {
-        double s = tr.scanTime(t);
+        double s = tr.scanTime(t), motion = tr.motionTime(t);
         J j = {{"state", m.state},
                {"reason", m.reason},
                {"ndt_ok", m.ndtOk},
                {"gnss_ok", m.gnssOk},
                {"local_ok", m.localOk},
                {"wheel_stale", tr.wheelStale(t)},
+               {"geometry_enabled", geometry.enabled()},
+               {"geometry_age_s", tr.geometryStamp()<0?J(nullptr):J(t-tr.geometryStamp())},
                {"stationary", tr.stationary()},
                {"stationary_s", tr.stationarySeconds()},
                {"rear_constraint", tr.rearActive(t)},
@@ -84,6 +88,7 @@ class Fusion : public RosNode {
                {"distance_m", m.distance},
                {"pose_source", tr.source},
                {"fitted_dr", tr.fitted && tr.source == "local_delta"},
+               {"motion_age_s", motion<0 ? J(nullptr) : J(t-motion)},
                {"local_pose_age_s", s < 0 ? J(nullptr) : J(t - s)},
                {"bag_s", t - origin}};
         j["mode"] = m.mode;
@@ -98,6 +103,7 @@ class Fusion : public RosNode {
     void lose(double t, std::string why) {
         m.lose(why);
         tr.clear();
+        geometry.reset();
         sm.clear();
         filter.stop();
         report(t);
@@ -288,6 +294,10 @@ class Fusion : public RosNode {
                      << tr.fitReason << ',' << tr.correctionDeg << ',' << tr.offsetM << std::endl;
                 tr.freeze();
             }
+            geometry.update(t,tr);
+            if (tr.geometryStamp()>=0)
+                m.reason=t-tr.geometryStamp()<=m.c("local_timeout_s") ?
+                    "map_geometry" : "local_delta_after_geometry";
             DriftBudget d;
             auto e = tr.predict(t, *l, &d);
             if (!e || !valid(e->cov))
@@ -304,6 +314,7 @@ class Fusion : public RosNode {
             budget << ',' << a.cov(5, 5) << std::endl;
         } else
             try {
+                geometry.reset();
                 a = tr.absolute(t, l, a);
                 m.commitAbsolute(t, tr, gps.fix);
             } catch (const std::domain_error &ex) {
@@ -370,11 +381,13 @@ class Fusion : public RosNode {
             wheel = sec(p.header.stamp);
             tr.wheel(wheel, p.twist.twist.linear.x);
         });
-        if (sm.cfg.at("enabled").get<bool>())
+        if (sm.cfg.at("enabled").get<bool>() || geometry.enabled())
             sub<Cloud>(
                 "input_scan",
                 [this](const Cloud &p) {
                     double t = sec(p.header.stamp);
+                    geometry.collect(p,t,tr);
+                    if (!sm.cfg.at("enabled").get<bool>()) return;
                     auto result = sm.build(p, t, m.state == "LOST" ? std::nullopt : tr.at(t));
                     if (!result)
                         return;

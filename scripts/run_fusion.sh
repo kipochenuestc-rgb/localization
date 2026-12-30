@@ -123,6 +123,7 @@ if [[ -n ${TEST_OUTAGE:-} ]]; then
     read -r begin length <<< "$TEST_OUTAGE"
     fault=(--test-outage "$begin" "$length")
 fi
+export LIG_GEOMETRY_MAP="$run/map/SurfMap.pcd"
 launch recorder /ws/fusion/fusion_node "$out" "${fault[@]}" "${ros[@]}"
 check_nodes() {
     if [[ -n ${timeline_pid:-} ]] && ! kill -0 "$timeline_pid" 2>/dev/null; then

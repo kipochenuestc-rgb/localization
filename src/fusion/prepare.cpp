@@ -66,7 +66,9 @@ int main(int argc, char **argv) try {
     profile(local, mode);
     profile(world, mode);
     local["performance_profile"] = mode;
-    for (auto group : {"manager", "ekf", "pose_history", "submap"})
+    if (req.contains("map_geometry"))
+        world.at("map_geometry")["enabled"] = req.at("map_geometry").get<bool>();
+    for (auto group : {"manager", "ekf", "pose_history", "submap", "map_geometry"})
         for (auto &[key, v] : world.at(group).items()) {
             if (key == "enabled" || key == "smooth_lagged_data")
                 require(v.is_boolean(), key);
@@ -90,6 +92,14 @@ int main(int argc, char **argv) try {
                 num(world["manager"], "still_drift_m_sqrt_s") <= num(world["manager"], "drift_m_sqrt_s") &&
                 num(local, "wheel_max_delay") <= .30,
             "观测参数无效");
+    const auto &geom = world.at("map_geometry");
+    for (const auto name : {"max_cells","max_points","min_planes","min_vertical"})
+        require(geom.at(name).is_number_integer(),name);
+    require(num(geom,"min_inlier_fraction")<=1 && num(geom,"max_points")<=100000 &&
+            num(geom,"max_cells")<=1000000 && num(geom,"min_planes")<=num(geom,"max_points") &&
+            num(geom,"min_vertical")<=num(geom,"min_planes") &&
+            num(geom,"rate_hz")<=10 && num(geom,"confirm_gap_s")>=1./num(geom,"rate_hz"),
+            "地图辅助参数无效");
     auto &sub = world["submap"];
     require(sub["min_hits"] >= 2 && sub["min_hits"] <= sub["max_frames"] && sub["variance_scale"] >= 1,
             "子地图参数无效");
