@@ -30,6 +30,8 @@ endforeach()
 # 仅用于离线误差分析，正常启动不创建额外进程。
 add_executable(dr_windows EXCLUDE_FROM_ALL ../../tests/dr_windows.cpp)
 target_link_libraries(dr_windows Eigen3::Eigen yaml-cpp nlohmann_json::nlohmann_json Geographic)
+add_executable(compare_outage EXCLUDE_FROM_ALL ../../tests/compare_outage.cpp)
+target_link_libraries(compare_outage Eigen3::Eigen yaml-cpp nlohmann_json::nlohmann_json Geographic)
 fusion_app(fusion_test ../../tests/fusion_test.cpp)
 add_test(NAME tracking COMMAND fusion_test ${CMAKE_CURRENT_SOURCE_DIR}/../../config/localization_global.yaml)
 
