@@ -49,6 +49,14 @@ FILENAME=="quality.jsonl" {
 FILENAME=="global_states.jsonl" {
     if (field("state")=="LOST") lost++
     s=number(field("bag_s"))-t
+    # 精度 OK、NDT/EKF 接管和所有传感器正常是三个不同的事件。
+    if (s>=d) {
+        lastState=field("state")
+        lastGnss=field("gnss_ok")
+        lastEkf=(field("pose_source")=="ekf" && field("ndt_ok")=="true")
+        if (lastEkf && !haveEkf) { firstEkf=s-d; haveEkf=1 }
+        if (lastEkf && lastState=="NORMAL" && !haveNormal) { firstNormal=s-d; haveNormal=1 }
+    }
     # 前 0.6 秒允许沿用失联前尚未超时的观测，禁止将后续帧计算成正常融合。
     if (s>=0.6 && s<d) {
         states++
@@ -102,7 +110,8 @@ END {
     if (!before || !after || !states || !outputs) fail("输出未覆盖断流区间")
     # 计入开始到首次接纳、末次接纳到恢复两段，纯推算的最长缺口即断流时长。
     gap=peak(gap,d-last)
-    print "mode,ndt_in_outage,unexpected_states,unexpected_outputs,lost,attempts,accepted,max_gap_s,rmse_mean_m,rmse_max_m,xy_mean_m,xy_max_m,yaw_abs_mean_deg,yaw_abs_max_deg,compute_mean_ms,compute_max_ms"
-    printf "%s,%d,%d,%d,%d,%d,%d,%.6f,%s,%s,%s,%s,%s,%s,%s,%s\n",kind,ndt,leak,absolute,lost,attempts,accepted,gap,stat(rmse,accepted),stat(maxR,accepted>0),stat(horizontal,accepted),stat(maxH,accepted>0),stat(angle,accepted),stat(maxA,accepted>0),stat(cpu,attempts),stat(slow,attempts>0)
-    if (ndt || leak || absolute || lost || (kind=="pure" ? accepted!=0 : accepted<1)) exit 1
+    print "mode,ndt_in_outage,unexpected_states,unexpected_outputs,lost,attempts,accepted,max_gap_s,rmse_mean_m,rmse_max_m,xy_mean_m,xy_max_m,yaw_abs_mean_deg,yaw_abs_max_deg,compute_mean_ms,compute_max_ms,ekf_recovery_s,first_normal_s,final_state,final_gnss_ok"
+    printf "%s,%d,%d,%d,%d,%d,%d,%.6f,%s,%s,%s,%s,%s,%s,%s,%s",kind,ndt,leak,absolute,lost,attempts,accepted,gap,stat(rmse,accepted),stat(maxR,accepted>0),stat(horizontal,accepted),stat(maxH,accepted>0),stat(angle,accepted),stat(maxA,accepted>0),stat(cpu,attempts),stat(slow,attempts>0)
+    printf ",%s,%s,%s,%s\n",stat(firstEkf,haveEkf),stat(firstNormal,haveNormal),lastState,lastGnss
+    if (ndt || leak || absolute || lost || !lastEkf || (kind=="pure" ? accepted!=0 : accepted<1)) exit 1
 }' "${logs[@]}"
