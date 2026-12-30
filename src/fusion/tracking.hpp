@@ -47,7 +47,7 @@ class Tracking {
     double geometryTime = -1;
     Estimate anchor{T::Identity(), P6::Zero()};
     std::optional<P6> anchorLocalCov;
-    bool pendingAnchor = false;
+    bool pendingAnchor = false, localGap = false;
     V anchorLocalPosition = V::Zero();
     T frozenLink = T::Identity();
     double c(const char *k) const { return num(cfg, k); }
@@ -88,7 +88,7 @@ class Tracking {
         still.reset();
         innovations.clear();
         anchorLocalCov.reset();
-        pendingAnchor = false;
+        pendingAnchor = localGap = false;
         previous.reset();
         samples.clear();
         source = "none";
@@ -420,6 +420,17 @@ class Tracking {
     }
 
   public:
+    bool awaitingLocal() const { return localGap; }
+    // 只允许短时缺帧后从最近一对同步位姿接续。沿用原协方差、里程和时间，
+    // 并用当前 EKF 检验接续一致性，避免跨越局部重置或全局跳变。
+    bool canResume(double t, const T &projected, const T &raw) const {
+        if (!localGap) return true;
+        if (anchorTime < 0 || t < anchorTime || t - anchorTime > c("local_timeout_s"))
+            return false;
+        const T delta = projected.inverse() * raw;
+        return delta.translation().norm() <= c("rejoin_max_delta_m") &&
+               logR(delta.linear()).norm() <= rad * c("rejoin_max_angle_deg");
+    }
     double geometryStamp() const { return geometryTime; }
     // 只接受已有扫描包围的历史时刻。局部增量从新观测时刻重算，总里程、双断流年龄不清零。
     bool geometryReady(double t) const {
@@ -446,6 +457,7 @@ class Tracking {
         return true;
     }
     void freeze() {
+        localGap = false;
         frozen = true;
         frozenLink = link;
         recovery = -1;
@@ -456,10 +468,16 @@ class Tracking {
         if (!local) {
             if (frozen)
                 throw std::domain_error("local_pose_missing");
-            anchorTime = absoluteTime = geometryTime = -1;
-            anchorLocalCov.reset();
+            // NDT 仍可信时原样输出 EKF。缺少同刻的局部位姿时不能建立新锚点。
+            localGap = true;
+            if (anchorTime < 0 || t < anchorTime || t - anchorTime > c("local_timeout_s")) {
+                anchorTime = absoluteTime = geometryTime = -1;
+                anchorLocalCov.reset();
+                pendingAnchor = false;
+            }
             return raw;
         }
+        localGap = false;
         if (frozen) {
             T predicted = frozenLink * (*local), err = predicted.inverse() * raw.pose;
             if (err.translation().norm() > c("rejoin_max_delta_m") ||
@@ -638,6 +656,8 @@ struct Manager {
                 auto dr = l ? tr.predict(t, *l) : std::nullopt;
                 if (!dr || !valid(dr->cov))
                     return lose("local_pose_missing");
+                if (!tr.canResume(t, dr->pose, raw.pose))
+                    return lose("local_rejoin_mismatch");
                 P = dr->cov;
                 s = sigma(P);
                 distance = std::max(distance, tr.distance);
@@ -663,7 +683,7 @@ struct Manager {
     }
     // 在 absolute() 成功后提交，保证恢复完成当帧就更新推算起点。
     void commitAbsolute(double t, const Tracking &tr, const FixState &fix) {
-        if (tr.frozen || (mode != "ndt" && mode != "gnss"))
+        if (tr.frozen || tr.awaitingLocal() || (mode != "ndt" && mode != "gnss"))
             return;
         const double stamp = mode == "gnss" ? fix.time : gnssOk ? std::max(ndtTime, fix.time) : ndtTime;
         if (stamp > anchor) {

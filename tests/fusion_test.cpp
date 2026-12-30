@@ -28,6 +28,37 @@ int main(int argc, char **argv) {
     auto low = probe.predict(1.2, p), high = uncertain.predict(1.2, p);
     require(low && high && sigma(high->cov) > sigma(low->cov) && valid(high->cov), "终点方差参与传播");
     require(!uncertain.scan(1.3, p, P6::Zero()) && !uncertain.predict(1.3, p), "失效清理锚点");
+    // EKF 正常但错过一帧局部位姿，下一帧 NDT 过期。使用上次配对，不能刷新预算。
+    Tracking gap(cfg);
+    Manager brief(cfg);
+    gap.scan(2.,p,P);
+    gap.motion({2.,V::Zero(),V::Zero()});
+    gap.track(p,2.);
+    gap.absolute(2.,p,{p,P});
+    brief.state="DEGRADED";
+    brief.mode="ndt";
+    brief.anchor=2.;
+    brief.ndtTime=2.15;
+    gap.absolute(2.2,{}, {p,P});
+    brief.commitAbsolute(2.2,gap,{});
+    require(gap.awaitingLocal() && brief.anchor==2., "未配对的绝对位姿不重置推算预算");
+    gap.scan(2.3,p,P);
+    gap.motion({2.3,V::Zero(),V::Zero()});
+    brief.ndtTime=-1;
+    auto mismatched=brief;
+    auto late=brief;
+    T wrong=p;
+    wrong.translation().x()=3.;
+    mismatched.select(2.3,{wrong,P},0.,gap,p,{});
+    require(mismatched.state=="LOST" && mismatched.reason=="local_rejoin_mismatch","拒绝跨跳变的旧锚点");
+    brief.select(2.3,{p,P},0.,gap,p,{});
+    require(brief.mode=="laser" && gap.predict(2.3,p)->cov(0,0)>P(0,0),"短时缺帧后保留增量误差");
+    gap.scan(2.6,p,P);
+    gap.motion({2.6,V::Zero(),V::Zero()});
+    late.select(2.6,{p,P},0.,gap,p,{});
+    require(late.state=="LOST","不得接续超过局部时限的锚点");
+    gap.absolute(2.6,{}, {p,P});
+    require(!gap.predict(2.6,p),"长时间无法配对时清理锚点");
     // 相同速度预测下，时间窗两侧不能因切换公式而跳变。
     Tracking warmed(cfg);
     warmed.setWheelEnabled(true);
