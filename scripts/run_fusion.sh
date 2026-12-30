@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 if [[ ! -f /.dockerenv ]]; then
     exec docker run --rm --init --shm-size=1g --name "slam-ndt-${out##*/}" \
         -v "$root:/repo:ro" -v "$run:$run:ro" -v "$bag:$bag:ro" -v "$out:$out:rw" \
-        -v localization-cpp-humble:/ws:ro -e TEST_OUTAGE -e TEST_ACCURACY -e PLAY_RATE \
+        -v localization-cpp-humble:/ws:ro -e TEST_OUTAGE -e TEST_ACCURACY -e PLAY_RATE -e LIG_FULL_SHM \
         --entrypoint bash "${FUSION_IMAGE:-adtoolbox/autoware-humble:local}" \
         /repo/scripts/run_fusion.sh "$out" "$bag" "$run" "$start" "$duration" "$@"
 fi
@@ -31,12 +31,26 @@ imu=${topics[${#topics[@]}-2]}
 gnss=${topics[${#topics[@]}-1]}
 /ws/fusion/prepare /repo/config "$out" "$bag"
 if [[ -s "$out/wheel_topic" ]]; then topics+=("$(cat "$out/wheel_topic")"); fi
+# ARM 档位按发布负载分配 Fast DDS 共享内存，原始 Bag、点云前端和地图发布器沿用 64 MiB。
+small_dds=$FASTRTPS_DEFAULT_PROFILES_FILE
+medium_dds=$FASTRTPS_DEFAULT_PROFILES_FILE
+if [[ ${LIG_FULL_SHM:-0} != 1 ]] && grep -Eq '"performance_profile"[[:space:]]*:[[:space:]]*"arm"' "$out/localization_local.yaml"; then
+    small_dds="$out/dds_small.xml"
+    medium_dds="$out/dds_medium.xml"
+    sed 's|<segment_size>[0-9]*</segment_size>|<segment_size>4194304</segment_size>|' "$FASTRTPS_DEFAULT_PROFILES_FILE" > "$small_dds"
+    sed 's|<segment_size>[0-9]*</segment_size>|<segment_size>16777216</segment_size>|' "$FASTRTPS_DEFAULT_PROFILES_FILE" > "$medium_dds"
+fi
 pids=()
 declare -A node_names=()
 launch() {
     local name=$1
     shift
-    "$@" >"$out/$name.log" 2>&1 &
+    local profile=$FASTRTPS_DEFAULT_PROFILES_FILE
+    case "$name" in
+        fastlio|ekf) profile=$small_dds ;;
+        laser|recorder) profile=$medium_dds ;;
+    esac
+    FASTRTPS_DEFAULT_PROFILES_FILE="$profile" "$@" >"$out/$name.log" 2>&1 &
     pids+=("$!")
     node_names[$!]="$name"
 }
@@ -70,7 +84,7 @@ for topic in cloud_registered cloud_registered_body cloud_effected Laser_map pat
     lio_args+=(-r "/$topic:=/lig/localization/fastlio/$topic")
 done
 # 独立日志进程先启动、最后退出，终端输出沿用启动者的 stdout。
-/ws/fusion/timeline_node "$out" "${ros[@]}" &
+FASTRTPS_DEFAULT_PROFILES_FILE="$small_dds" /ws/fusion/timeline_node "$out" "${ros[@]}" &
 timeline_pid=$!
 for ((i=0;i<100;i++)); do
     kill -0 "$timeline_pid" 2>/dev/null || { echo "统一日志启动失败" >&2; exit 1; }
