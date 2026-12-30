@@ -84,6 +84,9 @@ int main(int argc, char **argv) try {
     require(num(world["observations"], "gnss_fixed_variance_floor_m2") <=
                     num(world["observations"], "gnss_uncertain_variance_floor_m2") &&
                 num(world["manager"], "ndt_recovery_variance_scale") >= 1 &&
+                num(world["manager"], "no_wheel_drift_scale") >= 1 &&
+                num(world["manager"], "gnss_takeover_age_s") <= num(world["manager"], "gnss_timeout_s") &&
+                num(world["manager"], "prediction_horizon_s") <= num(world["manager"], "local_timeout_s") &&
                 num(local, "wheel_max_delay") <= .30,
             "观测参数无效");
     auto &sub = world["submap"];
@@ -223,6 +226,7 @@ int main(int argc, char **argv) try {
         fs::remove(out / "wheel_topic");
     save(out / "sources.json", {{"wheel_source", source},
                                 {"selected_wheel", wheel.empty() ? J(nullptr) : J(wheel)},
+                                {"rear_arm", rearOk ? J(vec(rear.translation())) : J(nullptr)},
                                 {"origin_ns", origin}});
     save(out / "qos.yaml", qos);
     fs::path map = req.at("map_run").get<std::string>();
@@ -273,7 +277,7 @@ int main(int argc, char **argv) try {
     ndt["initial_search_position_radius_m"] = radius;
     ndt["initial_search_require_current_prior"] = automatic;
     if (sub["enabled"] == true)
-        ndt["scan_topic"] = "/localization/submap_scan";
+        ndt["scan_topic"] = "/lig/localization/submap_scan";
     save(out / "initialization.json", {{"quality", quality}, {"radius_m", radius}});
     auto params = [&](std::string name, J data, std::string key = "/**") {
         save(out / (name + ".yaml"), {{key, {{"ros__parameters", data}}}});
@@ -283,6 +287,7 @@ int main(int argc, char **argv) try {
                         {"bag_tf_file", (out / "bag_tf.json").string()},
                         {"map_run", map.string()},
                         {"reliable_replay", true},
+                        {"lidar_min_interval_s", num(local, "lidar_min_interval_s")},
                         {"use_gnss", false}});
     params("fastlio", local.at("fastlio"));
     auto motion = local.at("motion");
@@ -301,7 +306,7 @@ int main(int argc, char **argv) try {
         require(wh[k].is_number() && wh[k] > 0, "无效轮速参数");
     }
     params("lio_wheel", {{"motion", motion}, {"wheel", wh}});
-    std::string key = "/localization/ekf_filter_node";
+    std::string key = "/lig/localization/ekf_filter_node";
     auto ekf = config(cfg / "fusion_ekf.yaml").at(key).at("ros__parameters");
     ekf.update(world["ekf"]);
     // ROS 2 的 history_length 参数为 double，兼容配置文件中填写的整秒数。

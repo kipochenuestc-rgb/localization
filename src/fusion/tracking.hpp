@@ -1,13 +1,15 @@
 #pragma once
-#include "common.hpp"
+#include "relative_covariance.hpp"
 namespace lig {
 struct Motion {
     double t;
     V v, w;
+    double linearVariance = 0, angularVariance = 0;
 };
 struct Scan {
     double t;
     T pose;
+    P6 cov;
 };
 struct Match {
     double t;
@@ -24,9 +26,26 @@ class Tracking {
     std::deque<Scan> scans;
     std::deque<Motion> motions;
     std::deque<Match> samples;
+    // 只使用已经收到的激光校正，记录此前 IMU 外推与实测扫描位姿的差异。
+    struct Innovation {
+        double stamp, span;
+        V6 rate;
+    };
+    std::deque<Innovation> innovations;
+    double wheelTime = -1, driftDistance = 0;
+    bool wheelRequired = false;
+    std::optional<V> rearArm;
+    double wheelSpeed = 0, rearUsed = -1;
+    bool wheelPresent(double t) const {
+        return !wheelRequired || (wheelTime >= 0 && t - wheelTime <= c("wheel_timeout_s") &&
+                                  t >= wheelTime - .05);
+    }
     std::optional<T> previous;
     double anchorTime = -1, recovery = -1;
     Estimate anchor{T::Identity(), P6::Zero()};
+    std::optional<P6> anchorLocalCov;
+    bool pendingAnchor = false;
+    V anchorLocalPosition = V::Zero();
     T frozenLink = T::Identity();
     double c(const char *k) const { return num(cfg, k); }
     void advance(T &p, const Motion &m, double dt) const {
@@ -44,16 +63,45 @@ class Tracking {
     bool fitted = false, frozen = false;
     int epoch = 0;
     std::string source = "none";
+    void setWheelEnabled(bool enabled) { wheelRequired = enabled; }
+    void setRearArm(const V &arm) { rearArm = arm; }
+    void wheel(double t, double speed = 0) {
+        if (t > wheelTime && std::isfinite(speed)) {
+            wheelTime = t;
+            wheelSpeed = speed;
+        }
+    }
+    bool rearActive(double t) const {
+        return rearUsed >= 0 && t >= rearUsed - .05 && t-rearUsed < c("motion_timeout_s");
+    }
+    bool wheelStale(double t) const { return !wheelPresent(t); }
     void clear() {
         anchorTime = recovery = -1;
         fitted = frozen = false;
-        distance = 0;
+        distance = driftDistance = 0;
+        innovations.clear();
+        anchorLocalCov.reset();
+        pendingAnchor = false;
         previous.reset();
         samples.clear();
         source = "none";
     }
     void motion(Motion m) {
-        if (m.v.allFinite() && m.w.allFinite() && (motions.empty() || motions.back().t < m.t)) {
+        if (m.v.allFinite() && m.w.allFinite() && std::isfinite(m.linearVariance) &&
+            std::isfinite(m.angularVariance) && m.linearVariance >= 0 && m.angularVariance >= 0 &&
+            (motions.empty() || motions.back().t < m.t)) {
+            // 只修正短时外推副本。用后轴速度的非完整约束抑制侧移，不把轮速重复送进 EKF。
+            if (rearArm && wheelRequired && wheelPresent(m.t) && m.t >= wheelTime &&
+                std::abs(wheelSpeed) <= c("rear_constraint_max_mps")) {
+                const V axle = m.v + m.w.cross(*rearArm);
+                if (std::abs(axle.x()-wheelSpeed) <= c("rear_speed_gate_mps") &&
+                    std::abs(axle.y()) <= c("rear_slip_gate_mps")) {
+                    const double var = pow(c("rear_lateral_sigma_mps"),2) +
+                                       m.angularVariance * rearArm->squaredNorm();
+                    m.v.y() -= axle.y() * m.linearVariance / (m.linearVariance + var);
+                    rearUsed = m.t;
+                }
+            }
             motions.push_back(m);
             if (motions.size() > 256)
                 motions.pop_front();
@@ -72,7 +120,7 @@ class Tracking {
         return -1;
     }
     bool scan(double t, const T &p, const P6 &P) {
-        bool ok = valid(P) && p.matrix().allFinite();
+        bool ok = valid(P) && P.diagonal().minCoeff() > 0 && p.matrix().allFinite();
         if (!scans.empty()) {
             auto &a = scans.back();
             double dt = t - a.t;
@@ -89,7 +137,40 @@ class Tracking {
             clear();
             return false;
         }
-        scans.push_back({t, p});
+        if (!scans.empty()) {
+            // 分别验证不同外推跨度。短间隔校正的噪声不应按固定速率外推到长间隔。
+            for (auto it = scans.rbegin(); it != scans.rend(); ++it) {
+                const double dt = t - it->t;
+                if (dt > c("local_timeout_s")) break;
+                if (auto predicted = integrate(*it, t); predicted && dt >= .02) {
+                    V6 error;
+                    error << p.translation() - predicted->translation(),
+                             logR(p.linear() * predicted->linear().transpose());
+                    innovations.push_back({t, dt, error / dt});
+                }
+            }
+            while (!innovations.empty() && t - innovations.front().stamp > c("prediction_window_s"))
+                innovations.pop_front();
+        }
+        scans.push_back({t, p, P});
+        // 按传感器时间补齐锚点。首个覆盖锚点时间的激光帧到达后，用插值替换当时的外推。
+        // 保持全局锚点和拟合方向不动，拒绝把过大的补偿作为无误差校正。
+        if (pendingAnchor && anchorTime >= 0 && t >= anchorTime && recovery < 0) {
+            pendingAnchor = false;
+            if (auto corrected = at(anchorTime)) {
+                const auto cov = localCovariance(anchorTime, *corrected);
+                const V delta = corrected->translation() - anchorLocalPosition;
+                if (cov && anchorLocalCov && delta.norm() <= 3 * sigma(*anchorLocalCov)) {
+                    const V a = logR(corrected->linear() * anchor.pose.linear().transpose() * link.linear());
+                    anchorLocalCov = *cov;
+                    anchorLocalCov->bottomRightCorner<3, 3>() += a * a.transpose();
+                    anchorLocalCov->topLeftCorner<3, 3>() += delta * delta.transpose();
+                    anchorLocalPosition = corrected->translation();
+                    link.translation() = anchor.pose.translation() - link.linear() * anchorLocalPosition;
+                    if (frozen) frozenLink = link;
+                }
+            }
+        }
         if (scans.size() > 32)
             scans.pop_front();
         return true;
@@ -105,6 +186,9 @@ class Tracking {
             return {};
         if (it != scans.end())
             return blend(start.pose, it->pose, (t - start.t) / (it->t - start.t));
+        return integrate(start, t);
+    }
+    std::optional<T> integrate(const Scan &start, double t) const {
         double cur = start.t;
         T p = start.pose;
         const Motion *last = nullptr;
@@ -126,9 +210,77 @@ class Tracking {
         }
         return p;
     }
-    void track(const T &p) {
-        if (previous)
-            distance += (p.translation() - previous->translation()).norm();
+    // 采用和 at() 相同的时间端点。插值使用一阶协方差上界，外推时按相关速度误差积分。
+    std::optional<P6> localCovariance(double t, const T &pose) const {
+        auto it = std::upper_bound(scans.begin(), scans.end(), t,
+                                   [](double stamp, const Scan &s) { return stamp < s.t; });
+        if (it == scans.begin())
+            return {};
+        const auto &start = *std::prev(it);
+        const double dt = t - start.t;
+        if (dt > c("local_timeout_s"))
+            return {};
+        if (dt == 0)
+            return start.cov;
+        if (it != scans.end()) {
+            double f = dt / (it->t - start.t);
+            return (1 - f) * start.cov + f * it->cov;
+        }
+        // FAST-LIO 高频外推使用各向同性线、角速度噪声。取区间最大值，不按 IMU 帧数降噪。
+        double v = 0, w = 0, speed = 0;
+        for (auto m = motions.rbegin(); m != motions.rend(); ++m) {
+            if (m->t > t)
+                continue;
+            v = std::max(v, m->linearVariance);
+            w = std::max(w, m->angularVariance);
+            speed = std::max(speed, m->v.norm());
+            if (m->t <= start.t)
+                break;
+        }
+        const V delta = pose.translation() - start.pose.translation();
+        P6 noise = P6::Zero();
+        noise.diagonal().head<3>().setConstant(v * dt * dt);
+        noise.diagonal().tail<3>().setConstant(w * dt * dt);
+        // 区间内转动对平移的附加误差，按最大速度和整个外推时长留裕量。
+        P6 turn = P6::Zero();
+        turn.diagonal().head<3>().setConstant(w * speed * speed * std::pow(dt, 4));
+        // 已有充分校正样本时，使用积分误差二阶矩，保留轴间相关和非零均值。
+        // 未观测到的长间隔及轮速失效回退到输入速度噪声。
+        if (!innovations.empty() && wheelPresent(t) && innovations.back().stamp == start.t) {
+            P6 rates = P6::Zero();
+            double sum = 0, last = -1;
+            int count = 0;
+            for (auto &sample : innovations) {
+                const double gap = std::abs(sample.span - dt);
+                // 连续加权，跨度相近的历史预测优先，同一终点只计一次样本数。
+                if (gap > .15) continue;
+                if (sample.stamp != last) {
+                    last = sample.stamp;
+                    ++count;
+                }
+                double weight = std::exp(-.5 * pow(gap / .055, 2));
+                rates.noalias() += weight * sample.rate * sample.rate.transpose();
+                sum += weight;
+            }
+            if (count < c("prediction_min_samples"))
+                return correlatedBound(displaced(start.cov, delta), correlatedBound(noise, turn));
+            rates /= sum;
+            rates.diagonal().head<3>().array() += pow(c("prediction_floor_mps"), 2);
+            rates.diagonal().tail<3>().array() += pow(c("prediction_floor_radps"), 2);
+            // 速度消息的噪声随外推时长上升。短时积分中使用实测残差作为过程噪声。
+            const double late = std::max(0., dt - c("prediction_horizon_s"));
+            // 未经校正的超期部分额外计入消息噪声，不在窗口边界切换整个模型。
+            noise *= pow(late / dt, 2);
+            return displaced(start.cov, delta) + rates * (dt * dt) + noise + turn;
+        }
+        return correlatedBound(displaced(start.cov, delta), correlatedBound(noise, turn));
+    }
+    void track(const T &p, double t = -1) {
+        if (previous) {
+            const double step = (p.translation() - previous->translation()).norm();
+            distance += step;
+            driftDistance += step * (wheelPresent(t) ? 1. : c("no_wheel_drift_scale"));
+        }
         previous = p;
     }
     void remember(double t, const T &mapPose, double weight) {
@@ -207,21 +359,49 @@ class Tracking {
         fitReason = "accepted";
         return {double(keep.size()), delta.z() / rad, shift.norm()};
     }
-    // 按位移传播初始姿态误差，距离和时间分别累计漂移方差。
-    std::optional<Estimate> predict(double t, const T &local) const {
-        if (anchorTime < 0)
-            return {};
-        T p = link * local;
-        P6 Jp = P6::Identity();
-        Jp.topRightCorner<3, 3>() = -skew(p.translation() - anchor.pose.translation());
-        P6 P = Jp * anchor.cov * Jp.transpose();
-        double dt = std::max(0., t - anchorTime);
-        P.diagonal().head<3>().array() +=
-            pow(c("drift_m_per_m") * distance, 2) + dt * pow(c("drift_m_sqrt_s"), 2);
-        P.diagonal().tail<3>().array() +=
-            pow(rad * c("drift_deg_per_m") * distance, 2) + dt * pow(rad * c("drift_deg_sqrt_s"), 2);
-        return Estimate{p, P};
+    // 同一锚点只传播一次，不逐帧累加相关的 FAST-LIO 边缘协方差。
+    std::optional<Estimate> predict(double t, const T &local, DriftBudget *audit = nullptr) const {
+        return propagate(t, local, link, audit);
     }
+
+  private:
+    std::optional<Estimate> propagate(double t, const T &local, const T &transform,
+                                      DriftBudget *audit) const {
+        if (anchorTime < 0 || t < anchorTime || !anchorLocalCov)
+            return {};
+        const auto current = localCovariance(t, local);
+        if (!current)
+            return {};
+        T p = transform * local;
+        const double dt = t - anchorTime;
+        DriftBudget d;
+        d.global = displaced(anchor.cov, p.translation() - anchor.pose.translation());
+        d.local.setZero();
+        if (dt > 0) {
+            P6 start = *anchorLocalCov;
+            // 拟合得到的是 map←odom 旋转。该旋转直接作用于两端位置差，
+            // 起点姿态已在拟合时消去，额外传播一次会重复引入姿态杠杆。
+            if (fitted) {
+                start.bottomRows<3>().setZero();
+                start.rightCols<3>().setZero();
+            }
+            d.local = relativeBound(start, *current, local.translation() - anchorLocalPosition,
+                                    transform.linear());
+        }
+        // 拟合后以已知历史为条件，增量作为过程创新。局部两端仍保留跨帧上界。
+        // 方向拟合失败时沿用未知相关性上界，不得套用拟合模型。
+        d.combined = fitted ? (d.global + d.local).eval() : correlatedBound(d.global, d.local);
+        d.residual.setZero();
+        d.residual.diagonal().head<3>().setConstant(pow(c("drift_m_per_m") * driftDistance, 2) +
+                                                    dt * pow(c("drift_m_sqrt_s"), 2));
+        d.residual.diagonal().tail<3>().setConstant(pow(rad * c("drift_deg_per_m") * driftDistance, 2) +
+                                                    dt * pow(rad * c("drift_deg_sqrt_s"), 2));
+        if (audit)
+            *audit = d;
+        return Estimate{p, d.total()};
+    }
+
+  public:
     void freeze() {
         frozen = true;
         frozenLink = link;
@@ -234,6 +414,7 @@ class Tracking {
             if (frozen)
                 throw std::domain_error("local_pose_missing");
             anchorTime = -1;
+            anchorLocalCov.reset();
             return raw;
         }
         if (frozen) {
@@ -241,23 +422,43 @@ class Tracking {
             if (err.translation().norm() > c("rejoin_max_delta_m") ||
                 logR(err.linear()).norm() > rad * c("rejoin_max_angle_deg"))
                 throw std::domain_error("rejoin_mismatch");
-            if (recovery < 0)
+            // 绝对观测刚恢复的几帧受配准确认和噪声爬坡影响。等待 EKF 精度恢复后再混合。
+            if (recovery < 0) {
+                auto dr = propagate(t, *local, frozenLink, nullptr);
+                if (!dr || !valid(dr->cov))
+                    throw std::domain_error("invalid_dr_covariance");
+                if (sigma(raw.cov) > std::max(c("initial_max_sigma_m"), sigma(dr->cov))) {
+                    if (t-anchorTime > c(fitted ? "fitted_dr_max_time_s" : "dr_max_time_s") ||
+                        distance > c(fitted ? "fitted_dr_max_distance_m" : "dr_max_distance_m") ||
+                        sigma(dr->cov) > c(fitted ? "fitted_dr_max_sigma_m" : "dr_max_sigma_m") ||
+                        dr->cov(5,5) > pow(rad * c("max_yaw_sigma_deg"),2))
+                        throw std::domain_error("rejoin_unreliable");
+                    source = "rejoining";
+                    return *dr;
+                }
                 recovery = t;
+            }
             double f = std::clamp((t - recovery) / c("rejoin_s"), 0., 1.);
             if (f < 1) {
                 source = "rejoining";
+                // 恢复的初段 EKF 仍带有断流期间积累的预测误差，按两路位置精度分配过渡权重。
+                const auto dr = propagate(t, *local, frozenLink, nullptr);
+                if (!dr || !valid(dr->cov))
+                    throw std::domain_error("invalid_dr_covariance");
+                const double prior = pow(sigma(dr->cov), 2), measured = pow(sigma(raw.cov), 2);
+                f = std::min(f, f * prior / ((1 - f) * measured + f * prior));
                 T joined = blend(predicted, raw.pose, f);
                 V6 d;
-                d << joined.translation() - raw.pose.translation(),
-                    logR(joined.linear() * raw.pose.linear().transpose());
-                raw.cov += d * d.transpose();
+                d << predicted.translation() - raw.pose.translation(),
+                    logR(predicted.linear() * raw.pose.linear().transpose());
+                // 过渡期位置仍包含推算部分，不能一收到绝对观测就切回 EKF 的小协方差。
+                // 用两种估计相对于混合均值的二阶矩，端点协方差与两路各自一致。
+                raw.cov = ((1 - f) * dr->cov + f * raw.cov + (f * (1 - f)) * d * d.transpose()).eval();
                 raw.pose = joined;
                 // 过渡中的混合位姿还不是新的推算起点。保留原拟合及累计误差，
                 // 若观测再次迟到，从最近一次输出的变换继续，避免位置回跳。
-                if (fitted) {
-                    link = joined * local->inverse();
-                    return raw;
-                }
+                link = joined * local->inverse();
+                return raw;
             } else {
                 frozen = false;
                 recovery = -1;
@@ -265,9 +466,12 @@ class Tracking {
         }
         fitted = false;
         anchorTime = t;
+        anchorLocalCov = localCovariance(t, *local);
+        pendingAnchor = !scans.empty() && scans.back().t < t;
+        anchorLocalPosition = local->translation();
         anchor = raw;
         link = raw.pose * local->inverse();
-        distance = 0;
+        distance = driftDistance = 0;
         return raw;
     }
 };
@@ -357,15 +561,18 @@ struct Manager {
         ndtOk = rawOk && fresh(t, ndtTime, "ndt_timeout_s") &&
                 (ndtPose.translation() - raw.pose.translation()).cwiseAbs().maxCoeff() <
                     c("ndt_max_delta_m");
-        gnssOk = fix.usable && fresh(t, fix.time, "gnss_timeout_s") &&
+        gnssOk = fix.usable && fresh(t, fix.time, "gnss_takeover_age_s") &&
                  (raw.pose.translation() - fix.p).head<2>().norm() <=
                      c("innovation_m") + std::max(0., t - fix.time) * fix.speed;
-        double stamp = fix.time;
+        // 冷启动和 LOST 重定位等待融合收敛，保留 raw 日志；已定位后绝不据此压低方差或屏蔽告警。
+        if ((state == "INITIALIZING" || state == "LOST") && ndtOk && s > c("initial_max_sigma_m")) {
+            reason = "waiting_initial_covariance";
+            return;
+        }
         if (ndtOk) {
             mode = "ndt";
             state = gnssOk && !relaxed && localOk ? "NORMAL" : "DEGRADED";
             reason = relaxed ? "ndt_relaxed" : "ndt";
-            stamp = gnssOk ? std::max(ndtTime, fix.time) : ndtTime;
         } else {
             if (anchor < 0 && state == "INITIALIZING")
                 return;
@@ -374,8 +581,13 @@ struct Manager {
             if (!localOk && !(gnssOk && motion && t - local <= c("gnss_local_grace_s")))
                 return lose("motion_or_odometry_stale");
             bool gps = rawOk && gnssOk && s <= c("gnss_max_sigma_m");
+            // 同时缺少新扫描时，避免在长外推末端冻结 map←odom。仅在既有保护时限内
+            // 使用全局 EKF 自己的短时预测，原样输出当前协方差，绝不更新绝对观测年龄。
+            const bool waitScan = !gps && !tr.frozen && localOk && l &&
+                                  !fresh(t, local, "prediction_horizon_s") &&
+                                  fresh(t, anchor, "local_timeout_s");
             P6 P = raw.cov;
-            if (!gps) {
+            if (!gps && !waitScan) {
                 if (!localOk)
                     return lose("motion_or_odometry_stale");
                 auto dr = l ? tr.predict(t, *l) : std::nullopt;
@@ -399,14 +611,19 @@ struct Manager {
                     return lose("dr_uncertainty");
                 state = "DEAD_RECKONING";
                 mode = "laser";
-                reason = "no_absolute_fix";
+                reason = waitScan ? "waiting_fresh_scan" : "no_absolute_fix";
                 return;
             }
         }
-        // 只有完成过渡后才能重新计算推算预算，短暂收到观测不重置里程和时间。
-        if (!ext && stamp > anchor) {
+    }
+    // 在 absolute() 成功后提交，保证恢复完成当帧就更新推算起点。
+    void commitAbsolute(double t, const Tracking &tr, const FixState &fix) {
+        if (tr.frozen || (mode != "ndt" && mode != "gnss"))
+            return;
+        const double stamp = mode == "gnss" ? fix.time : gnssOk ? std::max(ndtTime, fix.time) : ndtTime;
+        if (stamp > anchor) {
             anchor = stamp;
-            distance = std::max(0., t - stamp) * v;
+            distance = std::max(0., t - stamp) * speed;
         }
     }
 };

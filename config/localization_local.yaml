@@ -3,6 +3,8 @@
 performance_profile: arm
 # HASCO 每隔多少个原始点取一个，保留逐点时间。
 point_stride: 4
+# 四路 HASCO 10 Hz 雷达的单路最小帧间隔（秒），供 Humble 近似同步器提前配对。未知或频率更高时设为 0。
+lidar_min_interval_s: 0.04
 # ARM 低速回放试验参数，保持四路雷达与 IMU 输入频率。
 arm_overrides:
   # 每八个原始点取一个，减少点云变换和排序开销。
@@ -25,7 +27,7 @@ wheel_gate: 4.0
 # 轮速相对 IMU 预测时刻的最大延迟（秒）。超过则丢弃，允许范围为 (0, 0.30]。
 wheel_max_delay: 0.08
 
-# 相邻激光位姿差分。控制低频局部里程计和 /localization/laser_twist，用于质量检查。
+# 相邻激光位姿差分。控制低频局部里程计和 /lig/localization/laser_twist，供全局 EKF 融合平面线速度。
 velocity:
   # 参与差分的两帧最小间隔（秒），过短会放大位姿噪声。
   min_interval_s: 0.04
@@ -38,11 +40,11 @@ velocity:
   # 局部位姿的最大帧间隔和相对回放时钟的最大滞后（秒），超时不发布。
   max_age_s: 0.55
   # 差分纵向和横向速度的标准差（m/s），平方后写入速度协方差。
-  sigma_mps: 0.16
+  sigma_mps: 0.06
   # 差分偏航角速度的标准差（rad/s），平方后写入角速度协方差。
   sigma_radps: 0.08
 
-# FAST-LIO2 高频外推。全局 EKF 通过 /localization/local_twist 使用这组速度观测。
+# FAST-LIO2 高频外推。全局 EKF 仅从 /lig/localization/local_twist 取角速度，局部外推仍使用全部分量。
 motion:
   # 距最近有效激光校正的最长外推时间（秒）。超时后等待下一次激光校正。
   horizon_s: 0.55
@@ -59,7 +61,7 @@ fastlio:
   # 传感器话题与时间同步。
   common:
     # 适配后的带逐点时间的点云话题。须与适配器的发布话题一致。
-    lid_topic: /localization/lio_points
+    lid_topic: /lig/localization/lio_points
     # 默认 IMU 话题。启动脚本会用 Web 任务选择的实际 IMU 话题覆盖。
     imu_topic: /imu/data
     # 上游 Livox 自动时间同步开关。当前 HASCO 输入不使用该自动同步流程。

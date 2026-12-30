@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>定位轨迹 · 日志查看器</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f8;color:#142c41;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}main{max-width:1440px;margin:auto;padding:24px 4vw}header,.row,.tools,.legend,.switch{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,.row{justify-content:space-between}header{margin-bottom:18px}h1{font-size:24px;letter-spacing:.5px;margin:0}h2{font-size:16px;margin:0}small,#source,footer{font-size:13px;color:#5b6e80;overflow-wrap:anywhere}button{border:1px solid #d4dfe7;background:white;color:inherit;font:inherit;padding:7px 14px;border-radius:8px;cursor:pointer}button:hover{background:#eef4fb}#open{background:#115dca;color:white;border-color:#115dca}section,.stats{background:white;border-radius:14px;border:1px solid #dce4eb;margin-bottom:14px;padding:16px 20px}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stats div{border-left:2px solid #dce8f3;padding-left:14px}b{font-size:22px;display:block;font-variant-numeric:tabular-nums}.switch{background:#edf2f6;padding:4px;gap:0;border-radius:10px}.switch button{background:none;border:0;padding:5px 14px}.switch [aria-pressed=true]{background:white;color:#115dca;box-shadow:0 1px 4px #17365424;font-weight:600}.legend{gap:16px;margin:12px 0;font-size:13px}.legend i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:6px;vertical-align:-1px}canvas{display:block;width:100%;touch-action:none}#map{height:clamp(330px,40vh,480px);cursor:crosshair;background:#f9fbfd;border:1px solid #e4ebf2;border-radius:10px}#bands{height:236px;cursor:crosshair}#chart{height:145px;cursor:crosshair}#info{font:13px/1.65 Consolas,"Microsoft YaHei",monospace;margin-top:10px;min-height:22px;color:#37516b}#error{color:#ab3226}#drop{position:fixed;inset:12px;display:none;place-items:center;pointer-events:none;background:#eaf2fff2;border:3px dashed #175dc8;border-radius:15px;font-size:22px;color:#174d9b}footer{padding-bottom:18px}@media(max-width:700px){.stats{grid-template-columns:1fr 1fr}main{padding:12px}section,.stats{padding:12px}.tools{gap:6px}.legend{gap:8px}button{padding:6px 10px}b{font-size:18px}}
+</style>
+<main>
+<header><div><h1>定位轨迹</h1><div id="source">拖入 localization.log，支持同一任务的多个滚动文件</div></div>
+<div class="tools"><small>离线解析 · 数据仅在本机处理</small><button id="open">打开日志</button><input type="file" id="file" multiple hidden></div></header>
+<p id="error" role="alert"></p>
+<div class="stats"><div><small>有效位姿</small><b id="count">—</b></div><div><small>时间跨度</small><b id="span">—</b></div><div><small>水平标准差 P95</small><b id="p95">—</b></div><div><small>最大帧间隔</small><b id="gap">—</b></div></div>
+<section>
+<div class="row"><div class="switch"><button id="mode" aria-pressed="true">有效定位源</button><button id="method" aria-pressed="false">实际输出</button><button id="quality" aria-pressed="false">定位质量</button></div>
+<div class="tools"><small>map 坐标系 · 单位 m</small><button id="fit">适应窗口</button><button id="save">保存轨迹 PNG</button></div></div>
+<div class="legend" id="legend"></div>
+<div style="margin-bottom:10px;color:#52677a"><label><input id="markers" type="checkbox" checked> ◎ GNSS 输入时刻</label>　<span id="notice"></span></div><canvas id="map" aria-label="地图坐标系下的定位轨迹"></canvas>
+<div id="info">悬停查看位姿，滚轮缩放，拖动平移，双击复位。</div>
+</section>
+<section><div class="row"><h2>传感器输入与融合过程</h2><small>竖线为消息，色带为状态 · 时间为 Bag 秒</small></div><canvas id="bands"></canvas><div class="legend"><span><i style="background:#1267d6"></i>EKF · NDT 主定位</span><span><i style="background:#8c45d6"></i>EKF · GNSS 接管</span><span><i style="background:#e06a0b"></i>局部增量推算</span><span><i style="background:#008658"></i>平滑恢复</span></div><small>GNSS 圆圈标在时间最近的轨迹点上，不代表天线坐标。转发表示送往 EKF，内部是否接受需查滤波器。空白处没有对应记录。</small></section>
+<section><div class="row"><h2>水平位置标准差 σ · m</h2><small>横轴为相对首帧时间（秒） · 悬停联动轨迹</small></div><canvas id="chart"></canvas></section>
+<footer>颜色表示同一时刻管理器判定可用的定位源，不能据此确认 EKF 逐项采纳了哪些观测。局部指局部里程计。红圈标记丢失前的最后有效位置。按消息时间排序，遇到 LOST 或相邻帧间隔超过 0.5 秒时断开。质量色带依据滤波估计的水平主轴标准差，数值越小表示估计越集中，不能代替实际定位误差。分档仅用于显示。</footer>
+</main><div id="drop">松开以读取同一次回放的日志</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),map=$('map'),chart=$('chart');
+const topics=['pose','gnss_fallback','laser_fallback'];
+const modes=[['NDT + GNSS + 局部','#008658'],['NDT + 局部','#1267d6'],['GNSS + 局部','#8c45d6'],['纯局部推算','#e06a0b'],['定位丢失','#d52b41'],['NDT + GNSS','#006c79'],['仅 NDT','#254392'],['仅 GNSS','#5721a6'],['无有效源','#665449'],['状态缺失','#8895a4']];
+let losses=[],events=[],fault=null,origin=0,method=false;
+const methods=[['EKF · NDT 主定位','#1267d6'],['EKF · GNSS 接管','#8c45d6'],['局部增量推算','#e06a0b'],['平滑恢复','#008658']];
+const palette=()=>quality?grades:method?methods:modes;
+const msgTypes=['GNSS 输入','GNSS 转发','NDT 通过','NDT 转发'];
+const msgColors=['#9b48d2','#6534aa','#4487da','#1252ad'];
+function sourceMode(j){
+ if(!j||![j.ndt_ok,j.gnss_ok,j.local_ok].every(v=>typeof v==='boolean'))return 9;
+ return (j.local_ok?0:5)+(j.ndt_ok?0:2)+(j.gnss_ok?0:1);
+}
+function remember(rec,t,j){
+ if(!Number.isFinite(t))return;
+ if(j.state==='LOST'){rec.lost.push(t);return}
+ (rec.sources??=new Map()).set(Math.round(t*1e6),j);
+}
+const grades=[['σ ≤ 0.20 m','#07805e'],['0.20 < σ ≤ 0.50 m','#2576dc'],['0.50 < σ ≤ 1.00 m','#da8100'],['σ > 1.00 m','#cf3448'],['无 σ','#8895a4']];
+let mapWidth=0,mapHeight=0;
+let data=[],quality=false,selected=-1,scale=1,cx=0,cy=0,drag=null,loadId=0,clockSpan=0,topSigma=1;
+const fmt=(v,k=2)=>Number.isFinite(v)?v.toFixed(k):'—';
+const grade=p=>!Number.isFinite(p.s)?4:p.s<=.2?0:p.s<=.5?1:p.s<=1?2:3;
+const index=p=>quality?grade(p):method?p.method:p.mode;
+const color=p=>palette()[index(p)][1];
+function parseLine(line,rec){
+ if(line.includes('[LOGGER]')&&line.includes('origin_s=')){
+   rec.origin=Number(line.match(/origin_s=([\d.]+)/)?.[1]);return;
+ }
+ if(line.startsWith('{')){
+   try{const j=JSON.parse(line);if(Number.isFinite(j.bag_s)&&j.state)(rec.extra??=[]).push(j)}catch{}
+   return;
+ }
+ if(line.includes('[TEST]')){
+   const a=line.match(/suppressed start_s duration_s:\s*([\d.]+)\s+([\d.]+)/);
+   if(a)rec.fault=[+a[1],+a[1]+ +a[2]];return;
+ }
+ if(!/\[(OUTPUT|MANAGER|GNSS|NDT)\]/.test(line))return;
+ const f=Object.fromEntries(Array.from(line.matchAll(/(?:^|\s)(\w+)=([^\s]+)/g),m=>[m[1],m[2]]));
+ const t=Number(f.sensor_time);
+ if(!Number.isFinite(t))return;
+ if(line.includes('[GNSS]')||line.includes('[NDT]')){
+   const type=f.input_status!=null?0:f.topic==='gnss'?1:f.accepted==='true'?2:line.includes('forwarded_to_ekf')?3:-1;
+   if(type>=0)(rec.events??=[]).push({t,type,status:f.input_status});
+   return;
+ }
+ if(line.includes('[MANAGER]')){if(/\sLOST\//.test(line))rec.lost.push(t);
+ else if(line.includes('{')){try{remember(rec,t,JSON.parse(line.slice(line.indexOf('{'))))}catch{}}
+ return}
+ const mode=topics.indexOf(f.topic),x=Number(f.x),y=Number(f.y),s=Number(f.sigma_m);
+ if(mode<0||f.frame!=='map'||!Number.isFinite(x)||!Number.isFinite(y))return;
+ rec.points.push({t,x,y,s:s>=0?s:NaN,mode,yaw:Number(f.yaw_deg),bag:Number(f.bag_s),delay:Number(f.latency_ms)});
+}
+function prepare(rec,name){
+ if(rec.extra&&Number.isFinite(rec.origin))for(const j of rec.extra)remember(rec,rec.origin+j.bag_s,j);
+ const lost=[...new Set(rec.lost)].sort((a,b)=>a-b);
+ const pts=rec.points.sort((a,b)=>a.t-b.t).filter((p,i,a)=>!i||p.t!==a[i-1].t);
+ if(!pts.length)throw Error('没有可用的 [OUTPUT] 位姿，请选择 info 或 debug 等级生成的统一日志。');
+ for(const p of pts){
+   const key=Math.round(p.t*1e6);
+   p.topic=topics[p.mode];
+   p.j=rec.sources?.get(key)??rec.sources?.get(key-1)??rec.sources?.get(key+1);
+   p.method=p.j?.pose_source==='rejoining'?3:p.mode;
+   p.mode=sourceMode(p.j);
+ }
+ losses=lost;events=(rec.events||[]).sort((a,b)=>a.t-b.t);
+ origin=rec.origin??(Number.isFinite(pts[0].bag+pts[0].delay)?pts[0].t-pts[0].bag+pts[0].delay/1000:pts[0].t);fault=rec.origin?rec.fault:null;
+ let k=0;
+ for(const e of events){
+   while(k+1<pts.length&&Math.abs(pts[k+1].t-e.t)<Math.abs(pts[k].t-e.t))k++;
+   if(e.type===0&&Math.abs(pts[k].t-e.t)<.15)pts[k].fix=e;
+ }
+ $('notice').textContent=fault?'测试屏蔽 '+fault[0]+'–'+fault[1]+' s · 管理器暂停接收新 GNSS 和 NDT，日志记录到 '+events.filter(e=>e.type===0&&e.t-origin>=fault[0]&&e.t-origin<fault[1]).length+' 条 GNSS 输入':'';
+ let j=0,maxgap=0;
+ for(let i=1;i<pts.length;i++){
+   const prev=pts[i-1],p=pts[i],dt=p.t-prev.t;
+   while(j<lost.length&&lost[j]<=prev.t)j++;
+   p.lost=lost[j]<=p.t;p.cut=dt>.5||p.lost;maxgap=Math.max(maxgap,dt);
+ }
+ data=pts;selected=-1;clockSpan=data.at(-1).t-data[0].t;
+ const sig=data.map(p=>p.s).filter(Number.isFinite).sort((a,b)=>a-b);
+ topSigma=Math.max(.2,Math.ceil((sig.at(-1)||0)*10)/10);
+ $('source').textContent=name;$('count').textContent=data.length.toLocaleString()+' 帧';
+ $('span').textContent=fmt(clockSpan)+' s';$('gap').textContent=data.length>1?fmt(maxgap*1000,0)+' ms':'—';
+ $('p95').textContent=sig.length?fmt(sig[Math.ceil(sig.length*.95)-1],3)+' m':'—';
+ $('error').textContent=pts.some(p=>p.mode===9)?'灰色表示缺少同帧状态。旧版日志请同时选择包含启动记录的 localization.log 和同一任务的 global_states.jsonl。':'';legend();fit();
+}
+async function load(files){
+ if(!files.length)return;
+ const id=++loadId,rec={points:[],lost:[]};
+ $('error').textContent='读取中…';
+ try{
+ for(const f of files){
+   let pending='';
+   const reader=f.stream().pipeThrough(new TextDecoderStream()).getReader();
+   for(;;){
+     const {value,done}=await reader.read();
+     if(id!==loadId){await reader.cancel();return}
+     if(done)break;
+     const lines=(pending+value).split('\n');pending=lines.pop();
+     for(const line of lines)parseLine(line,rec);
+     if(pending.length>2000000)throw Error('文件格式异常，请选择文本日志。');
+   }
+   if(pending)parseLine(pending,rec);
+ }
+ prepare(rec,files.length===1?files[0].name:files.map(f=>f.name).join(' + '));
+ }catch(e){if(id===loadId)$('error').textContent=e.message+(data.length?' 当前图仍为上次读取结果。':'')}
+}
+function legend(){
+ const list=palette(), counts=list.map(()=>0);
+ for(const p of data)counts[index(p)]++;
+ $('legend').replaceChildren();
+ list.forEach(([label,c],i)=>{
+   if(!quality&&i===4)counts[i]=losses.length;
+   if(!counts[i]&&i>=(quality?4:5))return;
+   const el=document.createElement('span'),dot=document.createElement('i');dot.style.background=c;
+   el.append(dot,label+' · '+counts[i]+(!quality&&i===4?' 次':' 帧'));$('legend').append(el);
+ });
+ $('method').setAttribute('aria-pressed',String(method));$('mode').setAttribute('aria-pressed',String(!quality&&!method));$('quality').setAttribute('aria-pressed',String(quality));
+}
+function fit(){
+ if(data.length){
+   let l=Infinity,r=-Infinity,b=Infinity,u=-Infinity;
+   for(const p of data){l=Math.min(l,p.x);r=Math.max(r,p.x);b=Math.min(b,p.y);u=Math.max(u,p.y)}
+   cx=(l+r)/2;cy=(u+b)/2;scale=Math.min(Math.max(40,map.clientWidth-145)/Math.max(1,r-l),(map.clientHeight-102)/Math.max(1,u-b));
+ }
+ draw();
+}
+function context(c){
+ const d=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+ if(c.width!==Math.round(w*d)||c.height!==Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d)}
+ const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);g.font='12px Segoe UI, Microsoft YaHei';g.lineCap='round';return [g,w,h];
+}
+function line(g,x,y,a,b,c,width=1){g.strokeStyle=c;g.lineWidth=width;g.beginPath();g.moveTo(x,y);g.lineTo(a,b);g.stroke()}
+function dot(g,x,y,r,c){g.fillStyle=c;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill()}
+function text(g,s,x,y,c='#566f84',align='center'){g.textAlign=align;g.fillStyle=c;g.fillText(s,x,y)}
+const X=x=>(x-cx)*scale+mapWidth/2,Y=y=>(cy-y)*scale+mapHeight/2;
+function plot(g,x,y,width){
+ let prev=null;
+ for(const p of data){
+   const a=x(p),b=y(p);
+   if(!Number.isFinite(b)){prev=null;continue}
+   if(prev&&!p.cut){
+     const mx=(prev.a+a)/2,my=(prev.b+b)/2;
+     line(g,prev.a,prev.b,mx,my,prev.c,width);line(g,mx,my,a,b,color(p),width);
+   }
+   else dot(g,a,b,width/2,color(p));
+   prev={a,b,c:color(p)};
+ }
+ if(selected>=0){
+   const p=data[selected],a=x(p),b=y(p);
+   if(Number.isFinite(b)){dot(g,a,b,8,'#142c41');dot(g,a,b,6,'white');dot(g,a,b,4,color(p))}
+ }
+}
+const bands=$('bands');
+function drawBands(){
+ const [g,w,h]=context(bands),left=100,tx=t=>left+(w-left-16)*(t-data[0].t)/(clockSpan||1);
+ const labels=[...msgTypes,'GNSS 可用','NDT 可用','局部可用','实际输出'];
+ if(fault){
+   const a=Math.max(left,tx(origin+fault[0])),b=Math.min(w-16,tx(origin+fault[1]));
+   if(b>a){g.fillStyle='#fff1d8';g.fillRect(a,0,b-a,h-25);text(g,'测试屏蔽',(a+b)/2,13,'#a65007')}
+ }
+ labels.forEach((label,i)=>{text(g,label,0,34+i*24,'#314b61','left');line(g,left,30+i*24,w-16,30+i*24,'#dfe7ef',1)});
+ for(const e of events){const x=tx(e.t),y=30+e.type*24;if(x>=left&&x<=w-16)line(g,x,y-7,x,y+7,msgColors[e.type],3)}
+ data.forEach((p,i)=>{
+   const a=i&&!p.cut?tx((p.t+data[i-1].t)/2):tx(p.t),b=i+1<data.length&&!data[i+1].cut?tx((p.t+data[i+1].t)/2):tx(p.t);
+   for(const [r,key] of ['gnss_ok','ndt_ok','local_ok'].entries()){
+     g.fillStyle=p.j?.[key]?['#8c45d6','#1267d6','#008658'][r]:p.j?'#e0e6ed':'#8995a4';g.fillRect(a,120+24*r,Math.max(1,b-a+.4),12)
+   }
+   g.fillStyle=methods[p.method][1];g.fillRect(a,192,Math.max(1,b-a+.4),12);
+ });
+ const n=Math.max(2,Math.floor((w-left)/92));
+ for(let i=0;i<=n;i++){const t=data[0].t+clockSpan*i/n;text(g,fmt(t-origin,1),tx(t),229)}
+ if(selected>=0){const x=tx(data[selected].t);line(g,x,16,x,212,'#1b3147',1.5)}
+}
+function draw(){
+ const [g,w,h]=context(map),[q,W,H]=context(chart);
+ mapWidth=w;mapHeight=h;
+ if(!data.length){text(g,'选择或拖入 localization.log',w/2,h/2);return}
+ drawBands();
+ const unit=10**Math.floor(Math.log10(85/scale)),step=[1,2,5,10].find(v=>v*unit*scale>=85)*unit;
+ const dec=Math.max(0,-Math.floor(Math.log10(step)));
+ for(let i=0,x=Math.ceil((cx-w/2/scale)/step)*step;i<100&&X(x)<w;i++,x+=step){
+   line(g,X(x),0,X(x),h-22,'#e1e9ef');if(X(x)>25&&X(x)<w-50)text(g,fmt(x,dec),X(x),h-7);
+ }
+ for(let i=0,y=Math.floor((cy+h/2/scale)/step)*step;i<100&&Y(y)<h-22;i++,y-=step){
+   line(g,0,Y(y),w,Y(y),'#e1e9ef');text(g,fmt(y,dec),7,Y(y)-5,'#566f84','left');
+ }
+ text(g,'↑ Y',w-18,20);text(g,'X →',w-20,h-28);
+ plot(g,p=>X(p.x),p=>Y(p.y),5);
+ for(let i=1;i<data.length;i++)if(data[i].lost){
+   const p=data[i-1];dot(g,X(p.x),Y(p.y),8,modes[4][1]);dot(g,X(p.x),Y(p.y),4,'white');
+ }
+ if($('markers').checked)for(const p of data)if(p.fix){dot(g,X(p.x),Y(p.y),6,'#581d91');dot(g,X(p.x),Y(p.y),4.5,'white');dot(g,X(p.x),Y(p.y),2.5,color(p))}
+ for(const [p,label,offset] of [[data[0],'起点',-14],[data.at(-1),'终点',24]]){
+   const x=X(p.x),y=Y(p.y);dot(g,x,y,7,'#fff');dot(g,x,y,5,'#162f46');text(g,label,x,y+offset,'#173852');
+ }
+ const timeX=p=>46+(W-66)*(p.t-data[0].t)/(clockSpan||1),sigY=p=>H-26-(H-42)*p.s/topSigma;
+ for(let i=0;i<=4;i++){let s=i*topSigma/4,y=sigY({s});line(q,46,y,W-20,y,'#e1e9ef');text(q,fmt(s),38,y+4,'#566f84','right')}
+ const ticks=Math.max(2,Math.floor(W/110));
+ for(let i=0;i<=ticks;i++)text(q,fmt(clockSpan*i/ticks,1),46+(W-66)*i/ticks,H-6);
+ for(const t of losses)if(t>=data[0].t&&t<=data.at(-1).t){
+   const x=timeX({t});line(q,x,8,x,H-26,modes[4][1],2);
+ }
+ if(selected>=0){let x=timeX(data[selected]);line(q,x,8,x,H-26,'#7892a9')}
+ plot(q,timeX,sigY,2.5);
+ const p=data[selected];
+ $('info').textContent=p?modes[p.mode][0]+' · '+methods[p.method][0]+' · '+p.topic+(p.fix?' · GNSS 输入 status='+p.fix.status:'')+'  |  t +'+fmt(p.t-data[0].t,3)+' s  |  Bag '+fmt(p.t-origin,3)+' s  |  X '+fmt(p.x,3)+'   Y '+fmt(p.y,3)+' m  |  航向 '+fmt(p.yaw)+'°  |  σ '+fmt(p.s,3)+' m  |  延迟 '+fmt(p.delay)+' ms':'悬停查看位姿，滚轮缩放，拖动平移，双击复位。';
+}
+function select(i){if(selected!==i){selected=i;draw()}}
+map.onwheel=e=>{
+ if(!data.length)return;e.preventDefault();
+ const old=scale;scale=Math.max(.00001,Math.min(100000,scale*Math.exp(-e.deltaY*.001)));
+ cx+=(e.offsetX-map.clientWidth/2)*(1/old-1/scale);cy-=(e.offsetY-map.clientHeight/2)*(1/old-1/scale);draw();
+};
+map.onpointerdown=e=>{map.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,cx,cy]};
+map.onpointerup=map.onpointercancel=()=>drag=null;
+map.onpointermove=e=>{
+ if(drag){cx=drag[2]-(e.clientX-drag[0])/scale;cy=drag[3]+(e.clientY-drag[1])/scale;draw();return}
+ let best=625,k=-1;
+ data.forEach((p,i)=>{const d=(X(p.x)-e.offsetX)**2+(Y(p.y)-e.offsetY)**2;if(d<best){best=d;k=i}});
+ select(k);
+};
+chart.onpointermove=e=>{
+ if(!data.length)return;
+ const t=data[0].t+clockSpan*(e.offsetX-46)/(chart.clientWidth-66);
+ let i=0,j=data.length-1;while(i<j){let m=(i+j)>>1;if(data[m].t<t)i=m+1;else j=m}
+ select(i&&t-data[i-1].t<data[i].t-t?i-1:i);
+};
+bands.onpointermove=e=>chart.onpointermove({offsetX:46+(e.offsetX-100)/(bands.clientWidth-116)*(chart.clientWidth-66)});
+$('markers').onchange=draw;
+bands.onpointerleave=map.onpointerleave=chart.onpointerleave=()=>select(-1);
+map.ondblclick=$('fit').onclick=fit;
+$('open').onclick=()=>$('file').click();
+$('file').onchange=e=>{load([...e.target.files]);e.target.value=''};
+$('mode').onclick=$('method').onclick=$('quality').onclick=e=>{method=e.currentTarget.id==='method';quality=e.currentTarget.id==='quality';legend();draw()};
+$('save').onclick=()=>{
+ if(!data.length)return;
+ const c=document.createElement('canvas'),d=window.devicePixelRatio||1;
+ c.width=map.width;c.height=map.height+bands.height+chart.height+Math.round(150*d);
+ const g=c.getContext('2d');g.scale(d,d);g.fillStyle='white';g.fillRect(0,0,c.width,c.height);
+ g.font='bold 16px Microsoft YaHei';text(g,quality?'定位质量 · map (m)':method?'实际输出 · map (m)':'有效定位源 · map (m)',10,22,'#162f46','left');
+ g.font='12px Microsoft YaHei';let x=14,y=46;
+ for(const el of $('legend').children){const w=g.measureText(el.textContent).width+32;if(x+w>map.clientWidth){x=14;y+=18}dot(g,x,y-4,5,el.firstChild.style.background);text(g,el.textContent,x+9,y,'#162f46','left');x+=w}
+ g.drawImage(map,0,110,map.clientWidth,map.clientHeight);
+ text(g,'水平标准差 σ (m)  /  相对时间 (s)',10,map.clientHeight+bands.clientHeight+132,'#162f46','left');
+ g.drawImage(bands,0,map.clientHeight+110,bands.clientWidth,bands.clientHeight);
+ g.drawImage(chart,0,map.clientHeight+bands.clientHeight+142,chart.clientWidth,chart.clientHeight);
+ const a=document.createElement('a');a.download=quality?'quality.png':'mode.png';a.href=c.toDataURL();a.click();
+};
+window.ondragover=e=>{e.preventDefault();$('drop').style.display='grid'};
+window.ondragleave=e=>{if(!e.relatedTarget)$('drop').style.display='none'};
+window.ondrop=e=>{e.preventDefault();$('drop').style.display='none';load([...e.dataTransfer.files])};
+window.onresize=fit;legend();fit();
+// EMBED
+</script></html>

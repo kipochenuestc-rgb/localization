@@ -55,16 +55,42 @@ submap:
   # 每帧最多补充的历史点数量。
   max_extra_points: 6000
   # 局部位姿可对齐时的 NDT 目标频率（Hz）。
-  rate_hz: 5.0
+  rate_hz: 10.0
   # 使用历史点时放大 NDT 测量方差，降低重复信息的权重。
   variance_scale: 1.5
 
 # 全局定位状态管理。首次初始化和完全丢失后的重定位需要 NDT 确认。
 manager:
+  # 冷启动和 LOST 重定位的水平主轴标准差上限（米），运行后不使用此门限过滤输出。
+  initial_max_sigma_m: 0.08
   # NDT 观测有效期（秒）。超过后检查 GNSS 或局部推算，恢复时重新计数。
   ndt_timeout_s: 0.5
   # GNSS 观测有效期（秒）。相邻固定解间隔超过此值时重新累计确认帧数。
   gnss_timeout_s: 1.5
+  # NDT 不可用时 GNSS 接管的最大观测年龄（秒），与连续性检查分开。
+  gnss_takeover_age_s: 0.35
+  # 局部运动预测和后续激光校正之间的残差统计窗口（秒）。
+  prediction_window_s: 5.0
+  # 估计短时外推误差所需的最少扫描间隔数，历史不足时沿用输入速度噪声。
+  prediction_min_samples: 12
+  # 短时速度误差下限（米/秒），用于避免匀速时低估误差。
+  prediction_floor_mps: 0.04
+  # 短时角速度误差下限（弧度/秒）。
+  prediction_floor_radps: 0.004
+  # 校正间隔超过此值（秒）时，外推的超出部分保留输入速度噪声。
+  prediction_horizon_s: 0.25
+  # 轮速配置为启用时，超过此时间未收到有效轮速则使用退化模型（秒）。
+  wheel_timeout_s: 0.30
+  # 已知后轴外参时低速侧向运动的软约束标准差（米/秒），包含轮胎侧滑裕量。
+  rear_lateral_sigma_mps: 0.06
+  # 约束仅用于低速推算，超过该速度（米/秒）直接使用 FAST-LIO2。
+  rear_constraint_max_mps: 1.5
+  # 轮速与预测纵向速度差超过此值（米/秒）时不施加后轴约束。
+  rear_speed_gate_mps: 0.30
+  # 侧向速度差超过此值（米/秒）时按潜在侧滑处理，不施加约束。
+  rear_slip_gate_mps: 0.30
+  # 无轮速期间里程漂移的标准差倍率，不因轮速恢复而消除已累计的误差。
+  no_wheel_drift_scale: 2.0
   # 高频局部运动估计的有效期（秒）。FAST-LIO2 模式检查 local_twist 的时间戳。
   motion_timeout_s: 0.30
   # FAST-LIO2 扫描位姿的有效期（秒）。ICP 兼容模式检查差分速度。
@@ -99,26 +125,26 @@ manager:
   dr_max_time_s: 30.0
   # 以下为低速隧道离线试验值，仅在历史方向拟合成功且局部定位连续时使用。
   # 拟合方向的系统误差下限（度），与历史残差按方差相加，不按帧数缩减。
-  fitted_angle_floor_deg: 1.0
+  fitted_angle_floor_deg: 0.20
   # 延长推算的最大绝对观测年龄（秒），为恢复确认预留时间。
   fitted_dr_max_time_s: 70.0
   # 延长推算的累计路程上限（米），按当前低速车辆约 1 m/s 设定。
   fitted_dr_max_distance_m: 80.0
   # 延长推算的水平主轴标准差上限（米），超过普通门限仍属于降级输出。
   fitted_dr_max_sigma_m: 1.5
-  # 以下为 FAST-LIO2 相对位姿推算的离线试验初值，需用独立真值标定。
+  # FAST-LIO2 的两端协方差另行传播。以下附加漂移项来自低速回放的一致性估计，仍需独立真值标定。
   # 连续扫描之间允许的最大三维平移速度（m/s），超出视为局部坐标跳变。
   max_local_mps: 6.5
   # 连续扫描之间允许的最大三维角速度（rad/s）。
   max_local_radps: 1.8
   # 每行驶一米增加的位置标准差预算（m/m）。
-  drift_m_per_m: 0.01
+  drift_m_per_m: 0.003
   # 随失联时间平方根增长的位置标准差系数（米/√秒）。
-  drift_m_sqrt_s: 0.03
+  drift_m_sqrt_s: 0.01
   # 每行驶一米增加的姿态标准差预算（度/米）。
-  drift_deg_per_m: 0.1
+  drift_deg_per_m: 0.01
   # 随失联时间平方根增长的姿态标准差系数（度/√秒）。
-  drift_deg_sqrt_s: 0.3
+  drift_deg_sqrt_s: 0.05
   # 恢复绝对观测后，推算位姿向全局 EKF 位姿过渡的时长（秒）。
   rejoin_s: 2.0
   # 恢复时两路车体位置允许的最大三维距离（米），超限进入 LOST。
@@ -150,12 +176,12 @@ observations:
   tracking_relaxed_max_duration_s: 3.0
 # 全局 EKF 过程噪声对角线。每项是对应状态的方差增长率，按下列顺序填写 15 个正数。
 process_noise_diagonal:
-  - 0.05  # X 位置（m²/s）
-  - 0.05  # Y 位置（m²/s）
+  - 0.0016  # X 位置（m²/s）
+  - 0.0016  # Y 位置（m²/s）
   - 0.06  # Z 位置（m²/s）
   - 0.03  # 横滚角（rad²/s）
   - 0.03  # 俯仰角（rad²/s）
-  - 0.01  # 航向角（rad²/s）
+  - 0.0004  # 航向角（rad²/s），以局部角速度最大标称标准差 0.02 rad/s 估算一秒独立过程噪声
   - 0.025  # X 线速度（(m/s)²/s）
   - 0.025  # Y 线速度（(m/s)²/s）
   - 0.04  # Z 线速度（(m/s)²/s）
@@ -178,5 +204,20 @@ ekf:
   sensor_timeout: 0.3
   # GNSS 位置观测的马氏距离拒绝门限（标准差倍数）。越小越严格。
   odom1_pose_rejection_threshold: 5.0
-  # 局部速度观测的马氏距离拒绝门限（标准差倍数），同时检查启用的速度分量。
+  # 高频角速度观测的马氏距离拒绝门限（标准差倍数），检查三轴角速度。
   twist0_rejection_threshold: 5.0
+
+# 统一运行日志。独立进程订阅各模块消息，仅该进程写入 logs/localization.log。
+logger:
+  # 最低等级，可选 trace、debug、info、warn、error、critical、off。
+  level: info
+  # 开启后台写入线程，排队到达上限后只阻塞日志进程。
+  async: true
+  # 单个文件的滚动阈值（MiB）。
+  max_file_size_mb: 50
+  # 保留的历史文件数，另有一个当前文件。
+  max_files: 10
+  # 输出到启动终端（外层重定向时进入启动日志）。
+  console: true
+  # 写入任务目录下的统一日志文件。
+  file: true

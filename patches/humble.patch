@@ -41,11 +41,12 @@
 +                      message->angular_velocity.z);
 --- a/ndt_localizer.hpp
 +++ b/ndt_localizer.hpp
-@@ -134,6 +134,8 @@
+@@ -134,6 +134,9 @@
    Eigen::Vector3f velocity_ = Eigen::Vector3f::Zero();
    Eigen::Vector3f last_gnss_position_ = Eigen::Vector3f::Zero();
    bool have_last_gnss_ = false;
 +  bool predict_turn_ = false;
++  double ndt_yaw_rate_ = 0.0;
 +  std::deque<std::pair<double, double>> yaw_rates_;
    rclcpp::Time prediction_time_{0, 0, RCL_ROS_TIME};
    double last_stamp_ = 0.0;
@@ -71,8 +72,11 @@
 +    }
 +  }
  }
-@@ -264,6 +273,24 @@
-   if (have_last_gnss_ && GnssPrior(stamp, &gnss)) {
+@@ -264,6 +273,29 @@
+-  if (have_last_gnss_ && GnssPrior(stamp, &gnss)) {
++  // 跟踪时不能把低频 GNSS 的整秒位移当作一帧雷达的位移。
++  if (!initialized_ && have_last_gnss_ && GnssPrior(stamp, &gnss)) {
++    // 仅初始确认阶段保留 GNSS 先验。
      guess.block<2, 1>(0, 3) = last_pose_.block<2, 1>(0, 3) +
          (gnss - last_gnss_position_).head<2>();
 +  }
@@ -87,8 +91,11 @@
 +      newest = sample.first;
 +      ++count;
 +    }
-+    if (count >= 2 && stamp - newest < 0.12) {
-+      const float delta = static_cast<float>(dt * sum / count);
++    // 若 EKF 迟于扫描，使用最近两次成功配准的转角速度外推，限于短时扫描间隔。
++    const bool timely = count > 0 && stamp - newest < 0.12;
++    if (timely || have_velocity_) {
++      const double rate = timely ? sum / count : ndt_yaw_rate_;
++      const float delta = static_cast<float>(dt * rate);
 +      guess.block<3,3>(0,0) = last_pose_.block<3,3>(0,0) *
 +          Eigen::AngleAxisf(delta, Eigen::Vector3f::UnitZ()).toRotationMatrix();
 +      return guess;
@@ -96,3 +103,15 @@
    }
    // 平移只从已接受的 NDT 估计，防止 EKF 无约束外推反馈到配准初值。
    // EKF 姿态也必须与上一帧 NDT 一致，且不能使用未来的预测。
+@@ -360,3 +392,11 @@
+   const double interval = stamp - last_stamp_;
++  ndt_yaw_rate_ = 0.0;
++  if (predict_turn_ && initialized_ && interval >= 0.04 && interval <= 0.55 &&
++      !result.relaxed) {
++    const Eigen::Matrix3f relative =
++        last_pose_.block<3, 3>(0, 0).transpose() * result.pose.block<3, 3>(0, 0);
++    const double rate = std::atan2(relative(1, 0), relative(0, 0)) / interval;
++    if (std::isfinite(rate) && std::abs(rate) <= 1.6) ndt_yaw_rate_ = rate;
++  }
+   if (initialized_ && interval > 0.0 && interval < 1.5) {
+     velocity_ = (result.pose.block<3, 1>(0, 3) - last_pose_.block<3, 1>(0, 3)) /

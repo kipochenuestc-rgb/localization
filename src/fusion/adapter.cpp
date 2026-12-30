@@ -76,7 +76,7 @@ class Adapter : public RosNode {
         speed->publish(m);
         wheels << t - origin << "," << age << "," << v.linear.x << "," << v.angular.z << ",0\n";
     }
-    // 扫描差分只用于诊断，长间隔下仍保留满足物理约束的位姿。
+    // 扫描差分为全局 EKF 提供平面速度，长间隔下只保留满足物理约束的位姿。
     void lio(const Odom &m) {
         double t = sec(m.header.stamp), dt = t - prev, age = now().seconds() - t;
         if (dt <= 0)

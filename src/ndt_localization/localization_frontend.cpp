@@ -187,6 +187,13 @@ void LocalizationFrontend::ConnectLidars() {
   #else
   SyncPolicy sync_policy(20);
   sync_policy.setMaxIntervalDuration(rclcpp::Duration::from_seconds(0.02));
+  // Humble 的 ApproximateTime 默认会等待下一帧来排除更优组合。
+  // 四雷达回放可提供单路最小帧间隔作为下界，不改变组内 20 ms 时间差约束。
+  const auto lower_bound = declare_parameter<double>("lidar_min_interval_s", 0.0);
+  if (lower_bound > 0.0) {
+    for (size_t i = 0; i < lidar_subscribers_.size(); ++i)
+      sync_policy.setInterMessageLowerBound(i, rclcpp::Duration::from_seconds(lower_bound));
+  }
   #endif
   synchronizer_ = std::make_unique<Synchronizer>(sync_policy);
   synchronizer_->connectInput(lidar_subscribers_[0], lidar_subscribers_[1],
@@ -206,12 +213,22 @@ void LocalizationFrontend::OnClouds(const CloudConstPtr& lidar1,
   scan.stamp =
       StampSeconds(lidar1->header.stamp.sec, lidar1->header.stamp.nanosec);
   scan.start_stamp = scan.stamp;
-  scan.end_stamp = scan.stamp + max_point_time_s_;
+  scan.end_stamp = scan.stamp;
   for (const auto& lidar : scan.lidars) {
     const double lidar_stamp =
         StampSeconds(lidar->header.stamp.sec, lidar->header.stamp.nanosec);
     scan.start_stamp = std::min(scan.start_stamp, lidar_stamp);
-    scan.end_stamp = std::max(scan.end_stamp, lidar_stamp + max_point_time_s_);
+    // 等待 IMU 覆盖实际扫描区间。配置的逐点时间上限只用于剔除异常点。
+    double span = 0.0;
+    for (const auto& field : lidar->fields) {
+      if (field.name != "timestamp") continue;
+      const size_t count = static_cast<size_t>(lidar->width) * lidar->height;
+      for (size_t i = 0; i < count; ++i) {
+        const double offset = ReadField(*lidar, i, field) * 1e-6;
+        if (offset > span && offset < max_point_time_s_) span = offset;
+      }
+    }
+    scan.end_stamp = std::max(scan.end_stamp, lidar_stamp + span);
   }
   pending_scans_.push_back(std::move(scan));
   if (pending_scans_.size() > 8) {

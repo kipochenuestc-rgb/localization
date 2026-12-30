@@ -10,7 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 if [[ ! -f /.dockerenv ]]; then
     exec docker run --rm --init --shm-size=1g --name "slam-ndt-${out##*/}" \
         -v "$root:/repo:ro" -v "$run:$run:ro" -v "$bag:$bag:ro" -v "$out:$out:rw" \
-        -v localization-cpp-humble:/ws:ro -e TEST_OUTAGE -e PLAY_RATE \
+        -v localization-cpp-humble:/ws:ro -e TEST_OUTAGE -e TEST_ACCURACY -e PLAY_RATE \
         --entrypoint bash "${FUSION_IMAGE:-adtoolbox/autoware-humble:local}" \
         /repo/scripts/run_fusion.sh "$out" "$bag" "$run" "$start" "$duration" "$@"
 fi
@@ -18,6 +18,9 @@ fi
 ws=/ws
 bin=$ws/install/ndt_localization/lib/ndt_localization
 source /opt/ros/humble/setup.bash
+if [[ -d /opt/autoware/autoware_adapi_v1_msgs ]]; then
+    source /opt/autoware/autoware_adapi_v1_msgs/share/autoware_adapi_v1_msgs/package.bash
+fi
 source "$ws/install/setup.bash"
 export ROS_DOMAIN_ID=86 ROS_AUTOMATIC_DISCOVERY_RANGE=SYSTEM_DEFAULT OMP_NUM_THREADS=4
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp FASTRTPS_DEFAULT_PROFILES_FILE="$root/config/localization_dds.xml"
@@ -29,11 +32,13 @@ gnss=${topics[${#topics[@]}-1]}
 /ws/fusion/prepare /repo/config "$out" "$bag"
 if [[ -s "$out/wheel_topic" ]]; then topics+=("$(cat "$out/wheel_topic")"); fi
 pids=()
+declare -A node_names=()
 launch() {
     local name=$1
     shift
     "$@" >"$out/$name.log" 2>&1 &
     pids+=("$!")
+    node_names[$!]="$name"
 }
 cleanup() {
     if [[ -n ${player:-} ]]; then kill "$player" 2>/dev/null || true; fi
@@ -43,30 +48,70 @@ cleanup() {
         result=0
         wait "$pid" || result=$?
         if (( result != 0 && result != 143 && result != 130 )); then
-            echo "节点 $pid 退出异常 ($result)" >&2
+            echo "节点 ${node_names[$pid]:-unknown} ($pid) 退出异常 ($result)" >&2
             rc=1
         fi
     done
+    if [[ -n ${timeline_pid:-} ]]; then
+        kill "$timeline_pid" 2>/dev/null || true
+        wait "$timeline_pid" || echo "统一日志进程退出异常，请检查日志目录" >&2
+    fi
     if (( rc )); then exit "$rc"; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
-ros=(--ros-args -r __ns:=/localization -p use_sim_time:=true)
+ros=(--ros-args -r __ns:=/lig/localization -p use_sim_time:=true)
+# 上游 NDT 和 FAST-LIO 使用绝对名称，只重映射内部接口，保留原始传感器输入。
+for topic in input_scan imu gnss path gnss_path ndt ekf map registered_scan candidate_scan ndt_status search_radius fusion_health initial_prior local_twist wheel_speed; do
+    ros+=(-r "/localization/$topic:=/lig/localization/$topic")
+done
+lio_args=()
+for topic in cloud_registered cloud_registered_body cloud_effected Laser_map path; do
+    lio_args+=(-r "/$topic:=/lig/localization/fastlio/$topic")
+done
+# 独立日志进程先启动、最后退出，终端输出沿用启动者的 stdout。
+/ws/fusion/timeline_node "$out" "${ros[@]}" &
+timeline_pid=$!
+for ((i=0;i<100;i++)); do
+    kill -0 "$timeline_pid" 2>/dev/null || { echo "统一日志启动失败" >&2; exit 1; }
+    [[ -e "$out/timeline_ready" ]] && break
+    sleep .1
+done
+[[ -e "$out/timeline_ready" ]] || { echo "统一日志启动超时" >&2; exit 1; }
 launch frontend "$bin/localization_frontend" "${ros[@]}" --params-file "$out/frontend.yaml" -r "/imu/data:=$imu" -r "/gnss/fix_fixed:=$gnss"
 lio=/ws/install/fast_lio/lib/fast_lio/fastlio_mapping
-launch fastlio "$lio" "${ros[@]}" --params-file "$out/fastlio.yaml" --params-file "$out/lio_wheel.yaml" -p "common.imu_topic:=$imu" -r /Odometry:=/localization/lio
+launch fastlio "$lio" "${ros[@]}" --params-file "$out/fastlio.yaml" --params-file "$out/lio_wheel.yaml" -p "common.imu_topic:=$imu" "${lio_args[@]}" -r /Odometry:=/lig/localization/lio
 launch laser /ws/fusion/adapter "$out" "${ros[@]}"
 global_args=(--params-file "$out/global.yaml" -p publish_tf:=false)
-launch ekf "$(ros2 pkg prefix robot_localization)/lib/robot_localization/ekf_node" "${ros[@]}" "${global_args[@]}" -p disabled_at_startup:=true -r /localization/ndt:=/localization/ndt_fusion -r odometry/filtered:=/localization/ekf -r set_pose:=/localization/reset_pose -r toggle:=/localization/toggle_filter -r enable:=/localization/enable_filter
+launch ekf "$(ros2 pkg prefix robot_localization)/lib/robot_localization/ekf_node" "${ros[@]}" "${global_args[@]}" -p disabled_at_startup:=true -r odometry/filtered:=/lig/localization/ekf -r set_pose:=/lig/localization/reset_pose -r toggle:=/lig/localization/toggle_filter -r enable:=/lig/localization/enable_filter
 launch ndt "$bin/ndt_localizer" "${ros[@]}" --params-file "$root/config/ndt_initial_search.yaml" --params-file "$out/ndt.yaml" -p predict_turn_from_ekf:=true -p "map_file:=$run/map/SurfMap.pcd"
 fault=()
+# 仅在显式要求精度回放时加载官方节点，使用镜像内原始门限，独立于自定义诊断。
+if [[ ${TEST_ACCURACY:-0} == 1 ]]; then
+    monitor=/opt/autoware/autoware_localization_error_monitor/lib/autoware_localization_error_monitor/autoware_localization_error_monitor_node
+    limits=/opt/autoware/autoware_launch/share/autoware_launch/config/localization/localization_error_monitor.param.yaml
+    [[ -x "$monitor" && -r "$limits" ]] || { echo "缺少官方精度监控程序或配置"; exit 1; }
+    (
+        source /opt/autoware/setup.bash
+        exec "$monitor" --ros-args -p use_sim_time:=true -r input/odom:=/localization/kinematic_state --params-file "$limits"
+    ) >"$out/monitor.log" 2>&1 &
+    pids+=("$!")
+    node_names[$!]=monitor
+fi
+if [[ -n ${TEST_OUTAGE:-} || ${TEST_ACCURACY:-0} == 1 ]]; then
+    launch observer /ws/fusion/receive "$out" "${ros[@]}"
+fi
 if [[ -n ${TEST_OUTAGE:-} ]]; then
     read -r begin length <<< "$TEST_OUTAGE"
-    launch observer /ws/fusion/receive "$out" "${ros[@]}"
     fault=(--test-outage "$begin" "$length")
 fi
 launch recorder /ws/fusion/fusion_node "$out" "${fault[@]}" "${ros[@]}"
 check_nodes() {
+    if [[ -n ${timeline_pid:-} ]] && ! kill -0 "$timeline_pid" 2>/dev/null; then
+        echo "统一日志进程意外退出，定位继续运行" >&2
+        wait "$timeline_pid" || true
+        timeline_pid=
+    fi
     for pid in "${pids[@]}"; do kill -0 "$pid" 2>/dev/null || { echo "定位节点退出，请查看 $out 中的日志"; exit 1; }; done
 }
 for ((i=0;i<120;i++)); do
@@ -88,18 +133,18 @@ if [[ "$duration" == interactive ]]; then
     rm "$out/play"
 fi
 phase playing
-ros2 bag play "$bag" --remap __ns:=/localization /clock:=/clock --disable-keyboard-controls --delay 1 --start-offset "$start" --rate "${PLAY_RATE:-0.5}" --clock 50 --qos-profile-overrides-path "$out/qos.yaml" --topics "${topics[@]}" >"$out/bag.log" 2>&1 &
+ros2 bag play "$bag" --remap __ns:=/lig/localization /clock:=/clock --disable-keyboard-controls --delay 1 --start-offset "$start" --rate "${PLAY_RATE:-0.5}" --clock 50 --qos-profile-overrides-path "$out/qos.yaml" --topics "${topics[@]}" >"$out/bag.log" 2>&1 &
 player=$!
 last_clock=
 last_tick=$SECONDS
 while kill -0 "$player" 2>/dev/null; do
     [[ -f "$out/stop" ]] && exit 0
     if [[ -f "$out/pause" ]]; then
-        timeout 12 ros2 service call /localization/rosbag2_player/pause rosbag2_interfaces/srv/Pause '{}' >/dev/null
+        timeout 12 ros2 service call /lig/localization/rosbag2_player/pause rosbag2_interfaces/srv/Pause '{}' >/dev/null
         rm "$out/pause"
         phase paused
     elif [[ -f "$out/play" ]]; then
-        timeout 12 ros2 service call /localization/rosbag2_player/resume rosbag2_interfaces/srv/Resume '{}' >/dev/null
+        timeout 12 ros2 service call /lig/localization/rosbag2_player/resume rosbag2_interfaces/srv/Resume '{}' >/dev/null
         rm "$out/play"
         phase playing
     fi

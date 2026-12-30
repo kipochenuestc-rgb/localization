@@ -53,7 +53,7 @@ struct RosNode : rclcpp::Node {
     double origin;
     std::vector<rclcpp::SubscriptionBase::SharedPtr> subs;
     explicit RosNode(const std::string &name, fs::path dir)
-        : Node(name, "/localization"), out(dir), req(read(out / "request.json")),
+        : Node(name, "/lig/localization"), out(dir), req(read(out / "request.json")),
           local(read(out / "localization_local.yaml")), world(read(out / "localization_global.yaml")),
           rig(read(out / "bag_tf.json")), sources(read(out / "sources.json")),
           origin(num(sources, "origin_ns") * 1e-9) {}

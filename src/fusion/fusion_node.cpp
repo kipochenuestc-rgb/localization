@@ -1,4 +1,5 @@
 #include "filter.hpp"
+#include "autoware_output.hpp"
 #include "gnss.hpp"
 #include "submap.hpp"
 #include <rosgraph_msgs/msg/clock.hpp>
@@ -29,6 +30,7 @@ void fields(std::ostream &f, const T &p) {
 long long key(double t) { return llround(t * 1e5); }
 class Fusion : public RosNode {
     Projection proj{read(fs::path(req.at("map_run").get<std::string>()) / "gnss_alignment.json")};
+    AutowareOutput aw{*this};
     Manager m{world};
     Tracking tr{world};
     Satellite gps{*this, m, proj};
@@ -51,6 +53,9 @@ class Fusion : public RosNode {
             "base_qw,map_base_x,map_base_y,map_base_z,map_base_qx,map_base_qy,map_base_qz,map_base_qw"),
         modes = logFile(out / "fusion_modes.csv", "bag_s,mode,gnss_age_s,yaw_sigma_deg,xy_sigma_m"),
         stats = logFile(out / "submap.csv", "bag_s,current,extra,frames"),
+        budget =
+            logFile(out / "dr_covariance.csv", "bag_s,distance_m,anchor_var_m2,local_var_m2,combined_"
+                                               "var_m2,residual_var_m2,total_var_m2,yaw_var_rad2"),
         fits = logFile(out / "pose_history.csv",
                        "bag_s,inliers,yaw_deg,residual_m,result,correction_deg,anchor_offset_m");
     std::map<long long, Odom> poses;
@@ -70,6 +75,8 @@ class Fusion : public RosNode {
                {"ndt_ok", m.ndtOk},
                {"gnss_ok", m.gnssOk},
                {"local_ok", m.localOk},
+               {"wheel_stale", tr.wheelStale(t)},
+               {"rear_constraint", tr.rearActive(t)},
                {"ndt_confirming", m.confirm},
                {"absolute_age_s", m.anchor < 0 ? J(nullptr) : J(t - m.anchor)},
                {"distance_m", m.distance},
@@ -77,6 +84,9 @@ class Fusion : public RosNode {
                {"fitted_dr", tr.fitted && tr.source == "local_delta"},
                {"local_pose_age_s", s < 0 ? J(nullptr) : J(t - s)},
                {"bag_s", t - origin}};
+        j["mode"] = m.mode;
+        aw.report(rclcpp::Time(static_cast<int64_t>(std::llround(t * 1e9))), m.state, m.mode, m.reason,
+                  j);
         Text a;
         a.data = j.dump();
         status->publish(a);
@@ -253,7 +263,7 @@ class Fusion : public RosNode {
             return lose(t, "ekf_timeout");
         auto l = tr.at(t);
         if (l)
-            tr.track(*l);
+            tr.track(*l, t);
         m.select(t, *raw, v, tr, l, gps.fix);
         if (m.state == "LOST" && m.ndtTime < 0)
             return lose(t, m.reason);
@@ -262,7 +272,9 @@ class Fusion : public RosNode {
             return;
         }
         Estimate a = *raw;
-        if (m.mode == "laser") {
+        if (m.mode == "laser" && m.reason == "waiting_fresh_scan") {
+            tr.source = "ekf_prediction";
+        } else if (m.mode == "laser") {
             if (!l)
                 return lose(t, "local_pose_missing");
             if (tr.source == "rejoining" && tr.fitted) {
@@ -274,13 +286,24 @@ class Fusion : public RosNode {
                      << tr.fitReason << ',' << tr.correctionDeg << ',' << tr.offsetM << std::endl;
                 tr.freeze();
             }
-            auto e = tr.predict(t, *l);
-            if (!e)
-                return lose(t, "local_pose_missing");
+            DriftBudget d;
+            auto e = tr.predict(t, *l, &d);
+            if (!e || !valid(e->cov))
+                return lose(t, "invalid_dr_covariance");
             a = *e;
+            // 拟合方向会改变本周期协方差，发布前重新执行相同的保护。
+            if (sigma(a.cov) > m.c(tr.fitted ? "fitted_dr_max_sigma_m" : "dr_max_sigma_m"))
+                return lose(t, "dr_uncertainty");
+            if (a.cov(5, 5) > pow(rad * m.c("max_yaw_sigma_deg"), 2))
+                return lose(t, "yaw_uncertainty");
+            budget << t - origin << ',' << tr.distance;
+            for (const auto *part : {&d.global, &d.local, &d.combined, &d.residual, &a.cov})
+                budget << ',' << pow(sigma(*part), 2);
+            budget << ',' << a.cov(5, 5) << std::endl;
         } else
             try {
                 a = tr.absolute(t, l, a);
+                m.commitAbsolute(t, tr, gps.fix);
             } catch (const std::domain_error &ex) {
                 return lose(t, ex.what());
             }
@@ -296,6 +319,8 @@ class Fusion : public RosNode {
                                 frame(p.header.stamp, "localization_odom", "localization_base", *l)});
         }
         setPose(p, a.pose, a.cov);
+        aw.publish(p, m.c("ekf_timeout_s"));
+        tf.sendTransform(frame(p.header.stamp, "map", "base_link", a.pose));
         (m.mode == "laser" ? dr : m.mode == "gnss" ? sat : normal)->publish(p);
         traj << t - origin;
         fields(traj, proj.exported(a.pose));
@@ -306,6 +331,12 @@ class Fusion : public RosNode {
   public:
     Fusion(fs::path path, double start, double length)
         : RosNode("fusion_manager", path), cut(start), duration(length) {
+        tr.setWheelEnabled(sources.at("selected_wheel").is_string());
+        if (sources.contains("rear_arm") && sources.at("rear_arm").is_array()) {
+            const auto &a = sources.at("rear_arm");
+            tr.setRearArm(V(a[0].get<double>(), a[1].get<double>(), a[2].get<double>()));
+        }
+        aw.report(now(), m.state, m.mode, m.reason, J::object());
         if (length > 0)
             save(out / "test_outage.json", {{"start", cut}, {"duration", duration}});
         sub<Odom>(
@@ -326,12 +357,17 @@ class Fusion : public RosNode {
         sub<Twist>(
             "local_twist",
             [this](const Twist &p) {
+                const auto &v = p.twist.covariance;
                 tr.motion({sec(p.header.stamp), vector3(p.twist.twist.linear),
-                           vector3(p.twist.twist.angular)});
+                           vector3(p.twist.twist.angular), std::max({v[0], v[7], v[14]}),
+                           std::max({v[21], v[28], v[35]})});
             },
             100);
         sub<Twist>("laser_twist", [this](const Twist &p) { laser = sec(p.header.stamp); });
-        sub<Twist>("wheel_speed", [this](const Twist &p) { wheel = sec(p.header.stamp); });
+        sub<Twist>("wheel_speed", [this](const Twist &p) {
+            wheel = sec(p.header.stamp);
+            tr.wheel(wheel, p.twist.twist.linear.x);
+        });
         if (sm.cfg.at("enabled").get<bool>())
             sub<Cloud>(
                 "input_scan",
@@ -382,16 +418,18 @@ class Fusion : public RosNode {
                 if (filter.active() && rawTime >= 0 && t - rawTime > m.c("ekf_timeout_s"))
                     lose(t, "ekf_timeout");
                 if (t - clockTime >= .1) {
+                    if (!filter.active() && (clockTime < 0 || int64_t(t) != int64_t(clockTime)))
+                        aw.report(msg.clock, m.state, m.mode, m.reason, J::object());
                     clockTime = t;
                     snapshot("clock", std::to_string(t - origin));
                 }
             },
             10, true);
         timer = create_wall_timer(std::chrono::milliseconds(200), [this]() {
-            if (filter.ready() && count_publishers("/localization/input_scan") &&
-                count_publishers("/localization/ndt_status") &&
-                count_publishers("/localization/local_twist") &&
-                count_publishers("/localization/laser_twist")) {
+            if (filter.ready() && count_publishers("/lig/localization/input_scan") &&
+                count_publishers("/lig/localization/ndt_status") &&
+                count_publishers("/lig/localization/local_twist") &&
+                count_publishers("/lig/localization/laser_twist")) {
                 snapshot("ready", "1");
                 timer->cancel();
             }

@@ -1,5 +1,5 @@
 # 观测掩码依次为 XYZ、横滚俯仰偏航、三轴线速度、三轴角速度、三轴线加速度。
-/localization/ekf_filter_node:
+/lig/localization/ekf_filter_node:
   ros__parameters:
     # 车体输出坐标系
     base_link_frame: localization_base
@@ -7,8 +7,8 @@
     frequency: 10.0
     # 配准地图坐标系
     map_frame: map
-    # NDT 六自由度观测，启动脚本重映射到审核后的 ndt_fusion
-    odom0: /localization/ndt
+    # NDT 六自由度观测，使用审核后的 ndt_fusion
+    odom0: /lig/localization/ndt_fusion
     # 仅选择位置和姿态
     odom0_config:
     - true
@@ -31,7 +31,7 @@
     # NDT 消息队列长度
     odom0_queue_size: 20
     # 补偿天线杆臂后的 GNSS
-    odom1: /localization/gnss
+    odom1: /lig/localization/gnss
     # 只融合水平位置
     odom1_config:
     - true
@@ -64,8 +64,8 @@
     # 纯预测超时（秒），全局配置覆盖
     sensor_timeout: 0.3
     # 局部惯性预测速度
-    twist0: /localization/local_twist
-    # 使用车体 X、Y 线速度和三轴角速度
+    twist0: /lig/localization/local_twist
+    # 只使用高频三轴角速度，线速度由 twist1 提供
     twist0_config:
     - false
     - false
@@ -73,8 +73,8 @@
     - false
     - false
     - false
-    - true
-    - true
+    - false
+    - false
     - false
     - true
     - true
@@ -86,6 +86,14 @@
     twist0_queue_size: 100
     # 速度拒绝门限（标准差倍数），全局配置覆盖
     twist0_rejection_threshold: 5.0
+    # 平面线速度取 FAST-LIO2 车体位姿差分，避免重复融合高频外推速度。
+    twist1: /lig/localization/laser_twist
+    # 只启用车体 X、Y 轴速度，其余分量均由原有观测提供。
+    twist1_config: [false, false, false, false, false, false, true, true, false, false, false, false, false, false, false]
+    # 保留迟到的差分观测供 EKF 回溯。
+    twist1_queue_size: 20
+    # 平面速度创新拒绝门限（标准差倍数）。
+    twist1_rejection_threshold: 5.0
     # 保留三维姿态和高程
     two_d_mode: false
     # 使用 Bag 的时钟
