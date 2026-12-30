@@ -1,5 +1,6 @@
 #pragma once
 #include "relative_covariance.hpp"
+#include "standstill.hpp"
 namespace lig {
 struct Motion {
     double t;
@@ -23,6 +24,7 @@ struct Estimate {
 // 所有计时基于传感器时间，回放暂停不会消耗推算预算。
 class Tracking {
     J cfg, hist;
+    Standstill still{cfg};
     std::deque<Scan> scans;
     std::deque<Motion> motions;
     std::deque<Match> samples;
@@ -63,10 +65,13 @@ class Tracking {
     bool fitted = false, frozen = false;
     int epoch = 0;
     std::string source = "none";
+    bool stationary() const { return still.active; }
+    double stationarySeconds() const { return still.seconds; }
     void setWheelEnabled(bool enabled) { wheelRequired = enabled; }
     void setRearArm(const V &arm) { rearArm = arm; }
     void wheel(double t, double speed = 0) {
         if (t > wheelTime && std::isfinite(speed)) {
+            still.wheel(t, speed);
             wheelTime = t;
             wheelSpeed = speed;
         }
@@ -79,6 +84,7 @@ class Tracking {
         anchorTime = recovery = -1;
         fitted = frozen = false;
         distance = driftDistance = 0;
+        still.reset();
         innovations.clear();
         anchorLocalCov.reset();
         pendingAnchor = false;
@@ -102,6 +108,7 @@ class Tracking {
                     rearUsed = m.t;
                 }
             }
+            still.gyro(m.t, m.w);
             motions.push_back(m);
             if (motions.size() > 256)
                 motions.pop_front();
@@ -152,6 +159,7 @@ class Tracking {
             while (!innovations.empty() && t - innovations.front().stamp > c("prediction_window_s"))
                 innovations.pop_front();
         }
+        still.scan(p.translation());
         scans.push_back({t, p, P});
         // 按传感器时间补齐锚点。首个覆盖锚点时间的激光帧到达后，用插值替换当时的外推。
         // 保持全局锚点和拟合方向不动，拒绝把过大的补偿作为无误差校正。
@@ -279,6 +287,8 @@ class Tracking {
         return correlatedBound(displaced(start.cov, delta), correlatedBound(noise, turn));
     }
     void track(const T &p, double t = -1) {
+        if (t >= 0)
+            still.update(t, p.translation(), scanTime(t), wheelRequired);
         if (previous) {
             const double step = (p.translation() - previous->translation()).norm();
             distance += step;
@@ -395,8 +405,12 @@ class Tracking {
         // 方向拟合失败时沿用未知相关性上界，不得套用拟合模型。
         d.combined = fitted ? (d.global + d.local).eval() : correlatedBound(d.global, d.local);
         d.residual.setZero();
+        // 保留实际里程与全部安全时限，只对已被连续观测证实的静止区间分段积分。
+        const double parked = std::min(dt, still.seconds);
+        const double timeVar = (dt - parked) * pow(c("drift_m_sqrt_s"), 2) +
+                               parked * pow(c("still_drift_m_sqrt_s"), 2);
         d.residual.diagonal().head<3>().setConstant(pow(c("drift_m_per_m") * driftDistance, 2) +
-                                                    dt * pow(c("drift_m_sqrt_s"), 2));
+                                                    timeVar);
         d.residual.diagonal().tail<3>().setConstant(pow(rad * c("drift_deg_per_m") * driftDistance, 2) +
                                                     dt * pow(rad * c("drift_deg_sqrt_s"), 2));
         if (audit)
@@ -469,6 +483,7 @@ class Tracking {
         }
         fitted = false;
         anchorTime = t;
+        still.seconds = 0;
         anchorLocalCov = localCovariance(t, *local);
         pendingAnchor = !scans.empty() && scans.back().t < t;
         anchorLocalPosition = local->translation();

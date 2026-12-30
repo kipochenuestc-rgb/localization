@@ -87,6 +87,7 @@ int main(int argc, char **argv) try {
                 num(world["manager"], "no_wheel_drift_scale") >= 1 &&
                 num(world["manager"], "gnss_takeover_age_s") <= num(world["manager"], "gnss_timeout_s") &&
                 num(world["manager"], "prediction_horizon_s") <= num(world["manager"], "local_timeout_s") &&
+                num(world["manager"], "still_drift_m_sqrt_s") <= num(world["manager"], "drift_m_sqrt_s") &&
                 num(local, "wheel_max_delay") <= .30,
             "观测参数无效");
     auto &sub = world["submap"];

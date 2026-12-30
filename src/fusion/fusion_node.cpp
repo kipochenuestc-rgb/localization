@@ -76,6 +76,8 @@ class Fusion : public RosNode {
                {"gnss_ok", m.gnssOk},
                {"local_ok", m.localOk},
                {"wheel_stale", tr.wheelStale(t)},
+               {"stationary", tr.stationary()},
+               {"stationary_s", tr.stationarySeconds()},
                {"rear_constraint", tr.rearActive(t)},
                {"ndt_confirming", m.confirm},
                {"absolute_age_s", m.anchor < 0 ? J(nullptr) : J(t - m.anchor)},

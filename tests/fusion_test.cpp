@@ -43,6 +43,46 @@ int main(int argc, char **argv) {
     require(before && after && (*after - *before).norm() < 1.e-6, "外推窗口连续性");
     require(sigma(*warmed.localCovariance(4.28, p)) > sigma(*after), "迟到预算增长");
     require(warmed.wheelStale(4.41) && !warmed.wheelStale(4.15), "轮速超时");
+    // 静止只改变已确认区间的时间漂移，不改变实际位置，不允许用中断或缺失的轮速确认静止。
+    Tracking parked(cfg);
+    parked.setWheelEnabled(true);
+    for (int i=0; i<=40; ++i) {
+        const double t = 1 + .1*i;
+        parked.wheel(t, .001);
+        parked.motion({t,V::Zero(),V::Zero()});
+        require(parked.scan(t,p,P), "静止扫描");
+        parked.track(p,t);
+        if (!i) parked.absolute(t,p,{p,P});
+    }
+    const double confirmed = parked.stationarySeconds();
+    require(parked.stationary() && std::abs(confirmed-3.)<1.e-6, "静止确认期不得追溯");
+    DriftBudget stillBudget;
+    auto atRest = parked.predict(5,p,&stillBudget);
+    require(atRest && atRest->pose.isApprox(p) && valid(atRest->cov) &&
+                std::abs(stillBudget.residual(0,0)-pow(num(cfg["manager"],"drift_m_sqrt_s"),2)-
+                         confirmed*pow(num(cfg["manager"],"still_drift_m_sqrt_s"),2))<1.e-9,
+            "静止累计保留非零漂移");
+    auto staleWheel = parked, turning = parked, creep = parked, disabled = parked;
+    staleWheel.motion({5.31,V::Zero(),V::Zero()});
+    staleWheel.scan(5.31,p,P);
+    staleWheel.track(p,5.31);
+    require(!staleWheel.stationary() && staleWheel.stationarySeconds()==confirmed, "轮速断流退出静止");
+    turning.motion({5.01,V::Zero(),V::UnitZ()});
+    turning.motion({5.02,V::Zero(),V::Zero()});
+    turning.track(p,5.1);
+    require(!turning.stationary(), "短暂转动重新确认");
+    T moved = p;
+    moved.translation().x()=.05;
+    creep.scan(5.1,moved,P);
+    creep.track(moved,5.1);
+    require(!creep.stationary() && creep.distance>.04, "激光检测到蠕动");
+    disabled.setWheelEnabled(false);
+    disabled.track(p,5.1);
+    require(!disabled.stationary(), "未启用轮速不允许静止");
+    parked.wheel(5.1,1.);
+    require(!parked.stationary(), "起步立即释放");
+    parked.clear();
+    require(parked.stationarySeconds()==0, "失效清理静止预算");
     Tracking rear(cfg);
     rear.setWheelEnabled(true);
     rear.setRearArm({-1.,0.,0.});

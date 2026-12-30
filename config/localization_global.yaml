@@ -91,6 +91,16 @@ manager:
   rear_slip_gate_mps: 0.30
   # 无轮速期间里程漂移的标准差倍率，不因轮速恢复而消除已累计的误差。
   no_wheel_drift_scale: 2.0
+  # 进入静止模型前，轮速、角速度与激光位置必须连续一致的时长（秒）。
+  still_confirm_s: 1.0
+  # 后轴纵向轮速绝对值上限（m/s），没有新鲜轮速时不采用静止模型。
+  still_wheel_mps: 0.01
+  # 局部角速度模长上限（rad/s），任一时刻超限都重新确认。
+  still_gyro_radps: 0.05
+  # 相对本次静止起点允许的最大三维位移（米），不逐帧平移检测中心。
+  still_radius_m: 0.04
+  # 确认静止时保留的位置时间漂移系数（米/√秒），不改变里程项、角度项和超时。
+  still_drift_m_sqrt_s: 0.003
   # 高频局部运动估计的有效期（秒）。FAST-LIO2 模式检查 local_twist 的时间戳。
   motion_timeout_s: 0.30
   # FAST-LIO2 扫描位姿的有效期（秒）。ICP 兼容模式检查差分速度。
